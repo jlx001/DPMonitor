@@ -6,6 +6,7 @@ import sys
 import keyring
 import keyring.errors
 
+from portable_secrets import PortableSecretStore
 from router.usage_store import DEFAULT_PRICE_TABLE
 
 APP_NAME = "DeepSeekMonitor"
@@ -14,7 +15,7 @@ SK_KEY_MASK = "********"
 AUTOSTART_KEY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 AUTOSTART_SHORTCUT = APP_NAME + ".lnk"
 CREATE_NO_WINDOW = 0x08000000
-CONFIG_VERSION = 5
+CONFIG_VERSION = 8
 
 DEFAULT_CONFIG = {
     "refresh_interval_minutes": 10,
@@ -35,6 +36,25 @@ DEFAULT_CONFIG = {
     "use_system_proxy": False,
     "direct_interface": True,
     "direct_interface_ip": "",
+    "upstream_base_url": "https://api.deepseek.com",
+    "balance_path": "/user/balance",
+    "platform_base_url": "https://platform.deepseek.com/api/v0",
+    "codex_provider_name": "deepseek",
+    "codex_sync_enabled": False,
+    "codex_sync_dir": "",
+    "codex_sync_auto": True,
+    "codex_sync_interval_minutes": 15,
+    "manual_next_sk_id": "",
+    "dev_codex_home_target": r"E:\PortableDev\CodexHome",
+    "dev_work_target": r"E:\PortableDev\Work",
+    "dev_portable_root": r"E:\PortableDev",
+    "dev_expected_volume_label": "办公",
+    "dev_expected_volume_serial": "A211D7F1",
+    "dev_project_root": r"D:\Code",
+    "dev_vscode_workspaces": [],
+    "dev_dependency_roots": [],
+    "dev_start_mapapp": False,
+    "dev_mapapp_path": "",
     "sk_pool": [],
     "price_table": DEFAULT_PRICE_TABLE,
 }
@@ -42,7 +62,11 @@ DEFAULT_CONFIG = {
 
 def _config_dir():
     if sys.platform == "win32":
-        base = os.environ.get("APPDATA", os.path.expanduser("~"))
+        portable_root = os.environ.get("YIERBUBU_PORTABLE_DATA")
+        if portable_root:
+            base = os.path.join(portable_root, "Roaming")
+        else:
+            base = os.environ.get("APPDATA", os.path.expanduser("~"))
     else:
         base = os.path.expanduser("~/.config")
     path = os.path.join(base, APP_NAME)
@@ -79,9 +103,38 @@ def _delete_cred(username: str):
 class Settings:
 
     def __init__(self):
+        portable_root = os.environ.get("YIERBUBU_PORTABLE_DATA")
+        self._portable_store = None
+        if portable_root:
+            password = os.environ.get(
+                "YIERBUBU_PORTABLE_PASSWORD") or ""
+            self._portable_store = PortableSecretStore(
+                portable_root,
+                password,
+                fallback_get=_get_cred,
+            )
         self._path = _config_path()
         self._ensure_defaults()
         self._migrate()
+
+    def _credential_get(self, username):
+        if self._portable_store is not None:
+            return self._portable_store.get(username)
+        return _get_cred(username)
+
+    def _credential_set(self, username, value):
+        if self._portable_store is not None:
+            self._portable_store.set(username, value)
+            self._portable_store.save()
+            return
+        _set_cred(username, value)
+
+    def _credential_delete(self, username):
+        if self._portable_store is not None:
+            self._portable_store.delete(username)
+            self._portable_store.save()
+            return
+        _delete_cred(username)
 
     def _ensure_defaults(self):
         if not os.path.exists(self._path):
@@ -91,6 +144,12 @@ class Settings:
         """Fill in keys added after this config file was written."""
         data = self._read()
         before = dict(data)
+        if data.get("_version", 0) < 8:
+            legacy_workspace = data.pop("dev_vscode_workspace", "")
+            if "dev_vscode_workspaces" not in data:
+                data["dev_vscode_workspaces"] = (
+                    [legacy_workspace] if legacy_workspace else []
+                )
         if data.get("_version", 0) < 3:
             data["price_table"] = DEFAULT_PRICE_TABLE
         for key, value in DEFAULT_CONFIG.items():
@@ -109,36 +168,33 @@ class Settings:
 
     # --- API Key ---
     def get_api_key(self):
-        return _get_cred("api_key")
+        return self._credential_get("api_key")
 
     def set_api_key(self, key: str):
         if key:
-            keyring.set_password(KEYRING_SERVICE, "api_key", key)
+            self._credential_set("api_key", key)
         else:
-            try: keyring.delete_password(KEYRING_SERVICE, "api_key")
-            except keyring.errors.PasswordDeleteError: pass
+            self._credential_delete("api_key")
 
     # --- Platform Token ---
     def get_platform_token(self):
-        return _get_cred("platform_token")
+        return self._credential_get("platform_token")
 
     def set_platform_token(self, token: str):
         if token:
-            keyring.set_password(KEYRING_SERVICE, "platform_token", token)
+            self._credential_set("platform_token", token)
         else:
-            try: keyring.delete_password(KEYRING_SERVICE, "platform_token")
-            except keyring.errors.PasswordDeleteError: pass
+            self._credential_delete("platform_token")
 
     # --- Platform Cookie ---
     def get_platform_cookie(self):
-        return _get_cred("platform_cookie")
+        return self._credential_get("platform_cookie")
 
     def set_platform_cookie(self, cookie: str):
         if cookie:
-            keyring.set_password(KEYRING_SERVICE, "platform_cookie", cookie)
+            self._credential_set("platform_cookie", cookie)
         else:
-            try: keyring.delete_password(KEYRING_SERVICE, "platform_cookie")
-            except keyring.errors.PasswordDeleteError: pass
+            self._credential_delete("platform_cookie")
 
     # --- SK pool ---
     def get_sk_pool(self):
@@ -146,7 +202,8 @@ class Settings:
         result = []
         for entry in pool:
             item = dict(entry)
-            item["api_key"] = _get_cred("sk_pool:{}".format(item.get("id", "")))
+            item["api_key"] = self._credential_get(
+                "sk_pool:{}".format(item.get("id", "")))
             result.append(item)
         return result
 
@@ -161,11 +218,13 @@ class Settings:
             raw_key = item.pop("api_key", "") or ""
             sk_id = item.get("id", "")
             if raw_key and raw_key != SK_KEY_MASK:
-                _set_cred("sk_pool:{}".format(sk_id), raw_key)
+                self._credential_set(
+                    "sk_pool:{}".format(sk_id), raw_key)
             safe.append(item)
         current_ids = {entry.get("id") for entry in safe}
         for removed_id in previous_ids - current_ids:
-            _delete_cred("sk_pool:{}".format(removed_id))
+            self._credential_delete(
+                "sk_pool:{}".format(removed_id))
         self.set("sk_pool", safe)
 
     # --- General settings ---
@@ -195,15 +254,10 @@ class Settings:
             self.set_platform_token(platform_token)
         if platform_cookie is not None:
             self.set_platform_cookie(platform_cookie)
-        auto_start = new_data.pop("auto_start", None)
+        new_data.pop("auto_start", None)
         current = self._read()
         current.update(new_data)
         self._write(current)
-        if auto_start is not None:
-            try:
-                self.set_auto_start(auto_start)
-            except OSError:
-                return False
         return True
 
     # --- Auto-start ---
@@ -387,3 +441,16 @@ class Settings:
             self._remove_startup_shortcut()
         self.set("auto_start", enable)
         return self.auto_start_status()
+
+    def remove_legacy_auto_start(self):
+        """Remove logon entries owned by releases before pet-managed startup."""
+        self._remove_auto_start()
+        self._remove_startup_shortcut()
+        if self.get("auto_start"):
+            self.set("auto_start", False)
+        return {
+            "enabled": False,
+            "managed_by": "YIERBUBU",
+            "registry_ok": False,
+            "shortcut_ok": False,
+        }

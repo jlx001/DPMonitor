@@ -1,7 +1,7 @@
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 0, 9, 0),
-    prodvers=(1, 0, 9, 0),
+    filevers=(1, 1, 0, 0),
+    prodvers=(1, 1, 0, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -15,11 +15,11 @@ VSVersionInfo(
         '080404b0',
         [StringStruct('CompanyName', 'DeepSeek Monitor'),
          StringStruct('FileDescription', 'DeepSeek Monitor Usage Monitor'),
-         StringStruct('FileVersion', '1.0.9.0'),
+         StringStruct('FileVersion', '1.1.0.0'),
          StringStruct('InternalName', 'DeepSeekMonitor'),
-         StringStruct('OriginalFilename', 'DeepSeekMonitor-1.0.9.exe'),
+         StringStruct('OriginalFilename', 'DeepSeekMonitor-1.1.0.exe'),
          StringStruct('ProductName', 'DeepSeek Monitor'),
-         StringStruct('ProductVersion', '1.0.9.0')])
+         StringStruct('ProductVersion', '1.1.0.0')])
     ]),
     VarFileInfo([VarStruct('Translation', [2052, 1200])])
   ]

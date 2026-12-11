@@ -95,6 +95,7 @@ class UsageStore:
         self._db_path = db_path or self._default_db_path()
         self._price_table = price_table or DEFAULT_PRICE_TABLE
         self._lock = threading.RLock()
+        self._change_callback = None
         self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
@@ -200,7 +201,20 @@ class UsageStore:
                  cached_tokens),
             )
             self._conn.commit()
+        self._notify_change()
         return cost
+
+    def set_change_callback(self, callback):
+        self._change_callback = callback
+
+    def _notify_change(self):
+        callback = self._change_callback
+        if callback is None:
+            return
+        try:
+            callback()
+        except Exception:
+            pass
 
     def today_cost(self, sk_id):
         return self._day_cost(sk_id, dt.date.today().isoformat())

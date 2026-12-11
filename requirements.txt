@@ -4,3 +4,4 @@ Pillow>=10.0
 requests>=2.31
 keyring>=24.0
 pywin32>=306
+cryptography==45.0.7

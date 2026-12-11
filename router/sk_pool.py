@@ -14,6 +14,9 @@ class SKConfig:
     is_default: bool = False
     is_platform: bool = False
     enabled: bool = True
+    # Per-key upstream override; blank inherits the gateway-wide default.
+    base_url: str = ""
+    balance_path: str = ""
 
 
 class SK:
@@ -30,10 +33,12 @@ class SK:
 class SKPool:
     """Picks the best SK for a new conversation by quota deficit."""
 
-    def __init__(self, configs, usage_store, now_fn=None):
+    def __init__(self, configs, usage_store, now_fn=None,
+                 manual_next_sk_id=""):
         self._usage = usage_store
         self._now_fn = now_fn or dt.datetime.now
         self._by_id = {config.id: SK(config) for config in configs}
+        self.manual_next_sk_id = str(manual_next_sk_id or "").strip()
 
     def all(self):
         return list(self._by_id.values())
@@ -68,8 +73,14 @@ class SKPool:
         if sk is not None:
             sk.suspended_until = 0.0
 
+    def set_manual_next_sk(self, sk_id):
+        self.manual_next_sk_id = str(sk_id or "").strip()
+
     def select_sk(self):
         now = self._now_fn()
+        manual = self._by_id.get(self.manual_next_sk_id)
+        if manual is not None and self._is_eligible(manual, now):
+            return manual
         candidates = [sk for sk in self._by_id.values()
                       if self._is_eligible(sk, now)]
         if not candidates:

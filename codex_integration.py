@@ -3,10 +3,23 @@ import glob
 import os
 import re
 import shutil
-import time
 
-PROVIDER_SECTION = "[model_providers.deepseek]"
+from router import upstream
+
 GATEWAY_TOKEN = "sk-local-gateway"
+DEFAULT_PROVIDER = upstream.DEFAULT_PROVIDER_NAME
+_SAFE_PROVIDER = re.compile(r"^[A-Za-z0-9_.-]+$")
+ORIGINAL_BACKUP_SUFFIX = ".bak-gateway-original"
+
+
+def provider_name(name=None):
+    """Validate a provider id; fall back to the built-in default."""
+    text = str(name or "").strip() or DEFAULT_PROVIDER
+    return text if _SAFE_PROVIDER.match(text) else DEFAULT_PROVIDER
+
+
+def section_header(name=None):
+    return "[model_providers.{}]".format(provider_name(name))
 
 
 def find_config_path():
@@ -15,66 +28,99 @@ def find_config_path():
     return os.path.join(codex_home, "config.toml")
 
 
-def status(config_path=None):
+def original_backup_path(config_path):
+    return config_path + ORIGINAL_BACKUP_SUFFIX
+
+
+def status(config_path=None, provider=None):
     path = config_path or find_config_path()
+    name = provider_name(provider)
     result = {"exists": os.path.exists(path), "mode": "missing",
-              "base_url": None, "backup": None}
+              "base_url": None, "backup": None, "provider": name}
     if not result["exists"]:
         return result
     text = _read(path)
-    section = _provider_section(text)
+    section = _provider_section(text, name)
     base_url = _section_value(section, "base_url")
     result["base_url"] = base_url
     if base_url and ("127.0.0.1" in base_url or "localhost" in base_url):
         result["mode"] = "gateway"
     else:
         result["mode"] = "direct"
-    result["backup"] = _latest_backup(path)
+    result["backup"] = _restorable_backup(path, name)
     return result
 
 
-def apply_gateway(config_path=None, port=8787):
+def apply_gateway(config_path=None, port=8787, provider=None):
     path = config_path or find_config_path()
-    _backup(path)
+    name = provider_name(provider)
+    _backup(path, name)
     text = _read(path)
-    if _provider_section(text) is None:
-        text = _append_section(text, port)
+    header = section_header(name)
+    if _provider_section(text, name) is None:
+        text = _append_section(text, port, name)
     else:
-        text = _rewrite_section(text, port)
+        text = _rewrite_section(text, port, name, header)
     _write(path, text)
-    return status(path)
+    return status(path, provider=name)
 
 
 def restore(config_path=None):
     path = config_path or find_config_path()
-    backup = _latest_backup(path)
+    backup = _restorable_backup(path)
     if backup is None:
         return False
     _write(path, _read(backup))
     return True
 
 
-def _backup(path):
-    timestamp = time.strftime("%Y%m%d%H%M%S")
-    backup_path = "{}.bak-gateway-{}".format(path, timestamp)
-    if not os.path.exists(backup_path):
-        shutil.copyfile(path, backup_path)
-
-
-def _latest_backup(path):
-    pattern = os.path.join(
-        os.path.dirname(path), "config.toml.bak-gateway-*")
-    matches = glob.glob(pattern)
-    if not matches:
+def _backup(path, provider=None):
+    backup_path = original_backup_path(path)
+    if os.path.exists(backup_path):
+        return backup_path
+    legacy_direct = _legacy_direct_backup(path, provider)
+    if legacy_direct is not None:
+        shutil.copyfile(legacy_direct, backup_path)
+        return backup_path
+    if status(path, provider=provider)["mode"] == "gateway":
+        # The current file is already routed locally and is not a safe
+        # source for the original direct configuration.
         return None
-    return max(matches, key=os.path.getmtime)
+    shutil.copyfile(path, backup_path)
+    return backup_path
 
 
-def _provider_section(text):
+def _restorable_backup(path, provider=None):
+    backup_path = original_backup_path(path)
+    if os.path.isfile(backup_path):
+        return backup_path
+    return _legacy_direct_backup(path, provider)
+
+
+def _legacy_direct_backup(path, provider=None):
+    pattern = os.path.join(os.path.dirname(path), "config.toml.bak-gateway-*")
+    matches = [
+        candidate for candidate in glob.glob(pattern)
+        if candidate != original_backup_path(path)
+    ]
+    for candidate in sorted(matches, key=os.path.getmtime):
+        try:
+            text = _read(candidate)
+        except OSError:
+            continue
+        section = _provider_section(text, provider)
+        base_url = _section_value(section, "base_url") or ""
+        if base_url and "127.0.0.1" not in base_url and "localhost" not in base_url:
+            return candidate
+    return None
+
+
+def _provider_section(text, name):
+    header = section_header(name)
     lines = text.splitlines(keepends=True)
     start = None
     for index, line in enumerate(lines):
-        if line.strip() == PROVIDER_SECTION:
+        if line.strip() == header:
             start = index
             break
     if start is None:
@@ -98,11 +144,11 @@ def _section_value(section_lines, key):
     return None
 
 
-def _rewrite_section(text, port):
+def _rewrite_section(text, port, name, header):
     lines = text.splitlines(keepends=True)
     start = None
     for index, line in enumerate(lines):
-        if line.strip() == PROVIDER_SECTION:
+        if line.strip() == header:
             start = index
             break
     end = len(lines)
@@ -143,11 +189,11 @@ def _insert_token_after_base_url(new_block):
             return
 
 
-def _append_section(text, port):
+def _append_section(text, port, name):
     block = (
-        "\n" + PROVIDER_SECTION + "\n"
-        'name = "deepseek"\n'
-        'base_url = "http://127.0.0.1:{}/"\n'.format(port)
+        "\n" + section_header(name) + "\n"
+        'name = "{}"\n'.format(name)
+        + 'base_url = "http://127.0.0.1:{}/"\n'.format(port)
         + 'wire_api = "responses"\n'
         + 'experimental_bearer_token = "{}"\n'.format(GATEWAY_TOKEN)
     )

@@ -1,12 +1,13 @@
 """
-DeepSeek Platform API — balance + usage from platform.deepseek.com.
+DeepSeek Platform API — balance + usage from the configured platform host.
 """
 import json, requests, os, datetime as dt
 from datetime import datetime, timedelta
 
-from router import net_policy
+from router import net_policy, upstream
 
-PLATFORM_BASE = "https://platform.deepseek.com/api/v0"
+PLATFORM_BASE = upstream.DEFAULT_PLATFORM_BASE_URL
+BALANCE_PATH = upstream.DEFAULT_BALANCE_PATH
 
 
 def build_session() -> requests.Session:
@@ -23,10 +24,16 @@ def build_session() -> requests.Session:
     return session
 
 
-def fetch_balance(api_key: str):
+def fetch_balance(api_key: str, base_url: str = "", balance_path: str = ""):
     """Query account balance using the API key itself (no cookie needed)."""
+    try:
+        url = upstream.join_url(base_url, balance_path,
+                                fallback_base=upstream.DEFAULT_BASE_URL,
+                                fallback_path=BALANCE_PATH)
+    except ValueError:
+        return None
     resp = build_session().get(
-        "https://api.deepseek.com/user/balance",
+        url,
         headers={
             "Authorization": "Bearer {}".format(api_key),
             "Accept": "application/json",
@@ -83,10 +90,13 @@ def _merge_model_names(*sources) -> list:
 
 
 class DeepSeekPlatform:
-    """Client for platform.deepseek.com internal API (requires token + cookie)."""
+    """Client for the platform usage API (requires token + cookie)."""
 
-    def __init__(self, platform_token: str, cookie: str = ""):
+    def __init__(self, platform_token: str, cookie: str = "",
+                 base_url: str = ""):
         self.token = platform_token
+        self.base_url = upstream.normalize_base_url(
+            base_url, fallback=upstream.DEFAULT_PLATFORM_BASE_URL)
         self.sess = build_session()
         self.sess.headers.update({
             "Authorization": f"Bearer {platform_token}",
@@ -98,7 +108,7 @@ class DeepSeekPlatform:
             self.sess.headers["Cookie"] = cookie
 
     def _get(self, path: str, params: dict = None) -> dict:
-        resp = self.sess.get(f"{PLATFORM_BASE}{path}", params=params, timeout=15)
+        resp = self.sess.get(f"{self.base_url}{path}", params=params, timeout=15)
         resp.raise_for_status()
         data = resp.json()
         if data.get("code") != 0:

@@ -4,7 +4,7 @@ import http.server
 import json
 import threading
 
-from router import net_policy
+from router import net_policy, upstream
 
 SERVER_ERROR_STATUS = {401, 402, 429, 500, 502, 503, 504}
 SSE_CONTENT_TYPE = "text/event-stream"
@@ -69,7 +69,8 @@ class GatewayState:
 
     def __init__(self, pool, conversations, usage, notifier,
                  upstream_host="api.deepseek.com", upstream_port=443,
-                 upstream_scheme="https", conversation_cost_limit=5.0):
+                 upstream_scheme="https", conversation_cost_limit=5.0,
+                 upstream_base_path=""):
         self.pool = pool
         self.conversations = conversations
         self.usage = usage
@@ -77,7 +78,27 @@ class GatewayState:
         self.upstream_host = upstream_host
         self.upstream_port = upstream_port
         self.upstream_scheme = upstream_scheme
+        self.upstream_base_path = upstream_base_path
         self.conversation_cost_limit = conversation_cost_limit
+
+    def default_endpoint(self):
+        """Gateway-wide upstream, used by any SK without its own base URL."""
+        return upstream.Endpoint(
+            scheme=self.upstream_scheme,
+            host=self.upstream_host,
+            port=self.upstream_port,
+            base_path=self.upstream_base_path,
+        )
+
+    def endpoint_for(self, sk):
+        """Per-SK endpoint; an unparsable value falls back to the default."""
+        base_url = getattr(getattr(sk, "cfg", None), "base_url", "") or ""
+        if base_url:
+            try:
+                return upstream.parse_base_url(base_url)
+            except ValueError:
+                return self.default_endpoint()
+        return self.default_endpoint()
 
 
 class _StateRef:
@@ -226,7 +247,8 @@ class _GatewayDispatch:
         return 503, "application/json", b'{"error":"bound sk removed"}', None
 
     def _forward(self, path, body_bytes, sk):
-        conn = self._connect()
+        endpoint = self.state.endpoint_for(sk)
+        conn = self._connect(endpoint)
         headers = {
             "Authorization": "Bearer {}".format(sk.api_key),
             "Content-Type": self.handler.headers.get(
@@ -235,7 +257,9 @@ class _GatewayDispatch:
                 "Accept", "application/json"),
             "User-Agent": "DeepSeekMonitor-Gateway/1.0",
         }
-        conn.request("POST", path, body=body_bytes, headers=headers)
+        conn.request("POST",
+                     upstream.join_path(endpoint.base_path, path),
+                     body=body_bytes, headers=headers)
         response = conn.getresponse()
         status = response.status
         content_type = response.getheader("Content-Type", "application/json")
@@ -247,30 +271,31 @@ class _GatewayDispatch:
         conn.close()
         return status, content_type, payload, usage
 
-    def _connect(self):
+    def _connect(self, endpoint=None):
+        endpoint = endpoint or self.state.default_endpoint()
         bind_address = net_policy.source_address()
         source = (bind_address, 0) if bind_address else None
-        if self.state.upstream_scheme == "https":
-            tunnel = self._proxy_tunnel()
+        if endpoint.scheme == "https":
+            tunnel = self._proxy_tunnel(endpoint)
             if tunnel is not None:
                 return tunnel
             return http.client.HTTPSConnection(
-                self.state.upstream_host, self.state.upstream_port,
+                endpoint.host, endpoint.port,
                 timeout=180, source_address=source)
         return http.client.HTTPConnection(
-            self.state.upstream_host, self.state.upstream_port,
+            endpoint.host, endpoint.port,
             timeout=180, source_address=source)
 
-    def _proxy_tunnel(self):
+    def _proxy_tunnel(self, endpoint):
         """按出口策略经系统代理 CONNECT 到上游；直连时返回 None。"""
         proxy_url = net_policy.https_proxy_url()
-        endpoint = net_policy.split_proxy_url(proxy_url)
-        if endpoint is None:
+        proxy_endpoint = net_policy.split_proxy_url(proxy_url)
+        if proxy_endpoint is None:
             return None
-        proxy_host, proxy_port = endpoint
+        proxy_host, proxy_port = proxy_endpoint
         conn = http.client.HTTPSConnection(
             proxy_host, proxy_port, timeout=180)
-        conn.set_tunnel(self.state.upstream_host, self.state.upstream_port)
+        conn.set_tunnel(endpoint.host, endpoint.port)
         return conn
 
     def _drain_sse(self, response):

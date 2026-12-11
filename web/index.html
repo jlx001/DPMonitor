@@ -34,6 +34,17 @@
   <!-- SK tabs -->
   <div class="sk-tabs" id="skTabs"></div>
 
+  <div class="card">
+    <div class="card-header">新对话 SK</div>
+    <div class="form-group">
+      <select id="manualNextSk">
+        <option value="">自动调度</option>
+      </select>
+      <div class="sk-hint">仅影响下一次新对话，已有对话继续使用原 SK。</div>
+    </div>
+    <button class="btn btn-secondary btn-sm" id="btnSaveNextSk">应用选择</button>
+  </div>
+
   <div id="platformView">
   <!-- Overview: balance + daily/monthly merged -->
   <div class="card">
@@ -171,7 +182,10 @@
       设置
     </div>
     <div class="titlebar-actions">
-      <button id="btnBack" title="返回">
+      <button id="btnBack" title="返回主界面">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+      </button>
+      <button id="btnSettingsClose" class="close-btn" title="关闭">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </div>
@@ -251,11 +265,9 @@
     </div>
 
     <div class="form-group">
-      <div class="toggle-row">
-        <span class="toggle-label">开机自启</span>
-        <div class="toggle-switch" id="toggleAutoStart"></div>
+      <div class="sk-hint">
+        开机自启由 YIERBUBU 统一管理；DeepSeekInfo 不再创建独立启动项。
       </div>
-      <div class="sk-hint" id="autoStartStatus"></div>
     </div>
 
     <div class="form-group">
@@ -301,6 +313,9 @@
     </div>
     <div class="titlebar-actions">
       <button id="btnSkBack" title="返回设置">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+      </button>
+      <button id="btnSkClose" class="close-btn" title="关闭">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </div>
@@ -316,6 +331,89 @@
         <button class="btn btn-secondary" id="btnRestoreGateway">还原直连</button>
       </div>
       <div class="sk-hint">接入后需重启一次 Codex 生效；之后切换 SK 无需重启。还原仅在有备份时可用。</div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">开发环境</div>
+      <div class="form-group">
+        <label>便携开发盘目录</label>
+        <div class="api-key-row">
+          <input type="text" id="devPortableRoot" autocomplete="off">
+          <button class="btn btn-secondary btn-sm" id="btnChooseDevRoot">选择</button>
+        </div>
+        <div class="sk-hint">目录下将存放 CodexHome 和 Work，并校验卷标识与写入权限。</div>
+      </div>
+      <div class="form-group">
+        <label>VS Code 工作区（支持多开）</label>
+        <div id="devWorkspaceList" class="dev-workspace-list"></div>
+        <div class="btn-row" style="margin-top:6px;">
+          <button class="btn btn-secondary btn-sm" id="btnAddDevWorkspaceFile">
+            添加工作区文件
+          </button>
+          <button class="btn btn-secondary btn-sm" id="btnAddDevWorkspaceFolder">
+            添加文件夹
+          </button>
+        </div>
+        <div class="sk-hint">开工时先关闭旧 VS Code，再按列表逐项打开。</div>
+      </div>
+      <div class="form-group">
+        <label>依赖目录（独立 Git 配置）</label>
+        <div id="devDependencyList" class="dev-workspace-list"></div>
+        <div class="btn-row" style="margin-top:6px;">
+          <button class="btn btn-secondary btn-sm" id="btnAddDevDependency">
+            添加依赖目录
+          </button>
+        </div>
+        <div class="sk-hint">
+          开工时从 E 盘 Git 仓库恢复，收工时提交新增和修改；删除不会传播。
+        </div>
+      </div>
+      <div id="devPathStatus" class="sk-hint">尚未检测</div>
+      <div class="btn-row" style="margin-top:8px;">
+        <button class="btn btn-secondary btn-sm" id="btnDevValidate">检测路径</button>
+        <button class="btn btn-primary" id="btnDevStart">一键开工</button>
+        <button class="btn btn-secondary" id="btnDevStop">安全收工</button>
+      </div>
+      <div class="btn-row" style="margin-top:8px;">
+        <button class="btn btn-danger btn-sm" id="btnDevMigrate">首次迁移</button>
+        <button class="btn btn-secondary btn-sm" id="btnDevRepair">修复链接</button>
+      </div>
+      <div id="devOperationStatus" class="sk-hint"></div>
+    </div>
+
+    <div class="card" id="codexSyncCard" hidden>
+      <div class="card-header">Codex 同步（云盘目录）</div>
+      <div class="toggle-row">
+        <span class="toggle-label">启用同步</span>
+        <div class="toggle-switch" id="toggleSyncEnabled"></div>
+      </div>
+      <div class="form-group">
+        <label>同步目录</label>
+        <div class="api-key-row">
+          <input type="text" id="syncDir" placeholder="D:\OneDrive\codex-sync" autocomplete="off">
+          <button class="btn btn-secondary btn-sm" id="btnChooseSyncDir">选择</button>
+        </div>
+        <div class="sk-hint">两台电脑都指向同一个被 OneDrive / 坚果云 / 局域网共享同步的目录即可，不需要服务器。目录下会建 codex-sync/ 子目录。</div>
+      </div>
+      <div class="toggle-row">
+        <span class="toggle-label">按间隔自动同步</span>
+        <div class="toggle-switch" id="toggleSyncAuto"></div>
+      </div>
+      <div class="form-group">
+        <label>自动同步间隔（分钟）</label>
+        <input type="number" id="syncInterval" min="1" value="15">
+      </div>
+      <div class="btn-row">
+        <button class="btn btn-secondary btn-sm" id="btnSyncSave">保存同步设置</button>
+        <button class="btn btn-secondary btn-sm" id="btnOpenSyncDir">打开目录</button>
+      </div>
+      <div class="btn-row">
+        <button class="btn btn-primary" id="btnSyncMerge">双向同步</button>
+        <button class="btn btn-secondary" id="btnSyncPush">上传本机</button>
+        <button class="btn btn-secondary" id="btnSyncPull">下载到本机</button>
+      </div>
+      <div id="syncStatusBox" class="sk-hint">--</div>
+      <div class="sk-hint">同步内容：config.toml、AGENTS.md、prompts、skills、sessions、archived_sessions、history.jsonl，以及 memories/stage1_outputs（记忆）、projects/project_roots/threads（项目与会话元数据）——数据库按行导出成 db/*.jsonl 快照合并，不整库复制，只增不删，跨机路径自动改写成本机。不含 auth.json 与运行态 sqlite 表（日志、队列、消息投影）。两边都改过的文件按修改时间新者胜，旧版本留在 conflicts/。config.toml 全量同步，MCP 路径、项目信任等也会一并传过去。首次同步要把本机已有会话全部传到目录，会话多时耗时较长。</div>
     </div>
 
     <div class="card">
@@ -340,6 +438,16 @@
         <label>API Key</label>
         <input type="password" id="skApiKey" placeholder="sk-..." autocomplete="off">
         <div class="sk-hint">编辑时留空或保持掩码则不修改 Key</div>
+      </div>
+      <div class="form-group">
+        <label>上游域名（留空用全局默认）</label>
+        <input type="text" id="skBaseUrl" placeholder="https://api.deepseek.com" autocomplete="off">
+        <div class="sk-hint">可填中转站，支持带路径前缀，如 https://relay.example.com/api/v1</div>
+      </div>
+      <div class="form-group">
+        <label>余额查询路径（留空用全局默认）</label>
+        <input type="text" id="skBalancePath" placeholder="/user/balance" autocomplete="off">
+        <div class="sk-hint">中转站若未实现余额接口，可留空或填自定义路径；失败只影响余额显示</div>
       </div>
       <div class="form-grid">
         <div class="form-group">
@@ -374,6 +482,27 @@
 
     <div class="card">
       <div class="card-header">全局配置</div>
+      <div class="form-group">
+        <label>默认上游域名</label>
+        <input type="text" id="upstreamBase" placeholder="https://api.deepseek.com" autocomplete="off">
+        <div class="sk-hint">网关默认转发目标；未单独配置上游的 SK 都用它。支持带路径前缀的中转地址。</div>
+      </div>
+      <div class="form-grid">
+        <div class="form-group">
+          <label>余额查询路径</label>
+          <input type="text" id="balancePath" placeholder="/user/balance" autocomplete="off">
+        </div>
+        <div class="form-group">
+          <label>Codex 供应商名</label>
+          <input type="text" id="providerName" placeholder="deepseek" autocomplete="off">
+          <div class="sk-hint">写入 [model_providers.&lt;名称&gt;]</div>
+        </div>
+      </div>
+      <div class="form-group">
+        <label>平台接口域名</label>
+        <input type="text" id="platformBase" placeholder="https://platform.deepseek.com/api/v0" autocomplete="off">
+        <div class="sk-hint">主界面余额与用量数据的来源，官方为 https://platform.deepseek.com/api/v0</div>
+      </div>
       <div class="form-grid">
         <div class="form-group">
           <label>网关端口</label>
@@ -452,6 +581,18 @@
 </div>
 
 <div id="notifyBanner" class="notify-banner" style="display:none;"></div>
+
+<div id="appConfirmOverlay" class="confirm-overlay" hidden>
+  <div class="confirm-dialog" role="dialog" aria-modal="true"
+       aria-labelledby="appConfirmTitle">
+    <div id="appConfirmTitle" class="confirm-title">确认操作</div>
+    <div id="appConfirmMessage" class="confirm-message"></div>
+    <div class="confirm-actions">
+      <button id="appConfirmCancel" class="btn btn-secondary">取消</button>
+      <button id="appConfirmOk" class="btn btn-primary">确认</button>
+    </div>
+  </div>
+</div>
 
 <script src="js/vendor/chart.umd.min.js"></script>
 <script src="js/app.js"></script>

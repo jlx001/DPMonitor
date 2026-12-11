@@ -251,6 +251,7 @@ function renderSkTabs(afterRefresh) {
   api.get_sk_pool().then(function(list){
     skListCache = list||[];
     buildSkTabs();
+    renderManualNextSk();
     if (afterRefresh) afterRefresh();
   }).catch(function(){
     document.getElementById('skTabs').innerHTML =
@@ -258,6 +259,22 @@ function renderSkTabs(afterRefresh) {
   });
 }
 window.retrySkTabs = renderSkTabs;
+
+function renderManualNextSk() {
+  api.get_usage_snapshot().then(function(snapshot){
+    var select = document.getElementById('manualNextSk');
+    if (!select || !snapshot) return;
+    var h = '<option value="">自动调度</option>';
+    var items = snapshot.sk_items || [];
+    for (var i=0;i<items.length;i++) {
+      var item = items[i];
+      if (!item.enabled) continue;
+      h += '<option value="'+esc(item.id)+'">'+esc(item.name||item.id)+'</option>';
+    }
+    select.innerHTML = h;
+    select.value = snapshot.manual_next_sk_id || '';
+  }).catch(function(){});
+}
 
 function buildSkTabs() {
   var h = '';
@@ -702,6 +719,8 @@ function loadSkPanel() {
   loadGlobalForm();
   loadConversations();
   loadEvents();
+  loadSyncForm();
+  loadDevEnvironment();
 }
 
 function loadGatewayStatus() {
@@ -741,6 +760,9 @@ function loadSkList() {
            status+'</span></div>';
       h += '<div class="sk-meta">权重 '+esc(s.weight)+' | 今日 ￥'+(s.today_cost||0).toFixed(2)+
            ' | 余额 '+(s.balance==null?'--':'￥'+Number(s.balance).toFixed(2))+'</div>';
+      h += '<div class="sk-meta">上游 '+esc(s.base_url||'全局默认')+
+           (s.balance_path&&s.balance_path!=='/user/balance'
+             ?' | 余额路径 '+esc(s.balance_path):'')+'</div>';
       h += '<div class="sk-meta">上限 日￥'+(s.daily_cost_cap||0)+' / 月￥'+(s.monthly_cost_cap||0)+
            (s.time_windows&&s.time_windows.length?' | 时段 '+esc(s.time_windows.join(';')):'')+'</div>';
       h += '<div class="sk-actions">';
@@ -801,6 +823,8 @@ function editSk(id) {
   document.getElementById('skFormTitle').textContent = '编辑 SK：'+s.name;
   document.getElementById('skName').value = s.name||'';
   document.getElementById('skApiKey').value = s.api_key||'';
+  document.getElementById('skBaseUrl').value = s.base_url||'';
+  document.getElementById('skBalancePath').value = s.balance_path||'';
   document.getElementById('skWeight').value = s.weight||1;
   document.getElementById('skDailyCap').value = s.daily_cost_cap||'';
   document.getElementById('skMonthlyCap').value = s.monthly_cost_cap||'';
@@ -815,7 +839,7 @@ window.editSk = editSk;
 function addSk() {
   editingSkId = null;
   document.getElementById('skFormTitle').textContent = '新增 SK';
-  ['skName','skApiKey','skDailyCap','skMonthlyCap','skWindows'].forEach(function(id){
+  ['skName','skApiKey','skDailyCap','skMonthlyCap','skWindows','skBaseUrl','skBalancePath'].forEach(function(id){
     document.getElementById(id).value = '';
   });
   document.getElementById('skWeight').value = 1;
@@ -841,6 +865,8 @@ function saveSk() {
     is_default: document.getElementById('skDefault').checked,
     is_platform: document.getElementById('skPlatform').checked,
     enabled: document.getElementById('skEnabled').checked,
+    base_url: document.getElementById('skBaseUrl').value.trim(),
+    balance_path: document.getElementById('skBalancePath').value.trim(),
   };
   if (editingSkId) {
     for (var i=0;i<skPoolCache.length;i++) {
@@ -853,7 +879,12 @@ function saveSk() {
   } else {
     skPoolCache.push(entry);
   }
-  api.save_sk_pool(JSON.stringify(skPoolCache)).then(function(){
+  api.save_sk_pool(JSON.stringify(skPoolCache)).then(function(r){
+    if (r && r.success===false) {
+      showSkStatus(r.error||'保存失败','error');
+      loadSkList();
+      return;
+    }
     showSkStatus('已保存','success');
     document.getElementById('skFormCard').style.display = 'none';
     loadSkList();
@@ -867,6 +898,10 @@ function loadGlobalForm() {
     document.getElementById('gwPort').value = s.gateway_port||8787;
     document.getElementById('convLimit').value = s.conversation_cost_limit||5;
     document.getElementById('balancePoll').value = s.balance_poll_minutes||10;
+    document.getElementById('upstreamBase').value = s.upstream_base_url||'';
+    document.getElementById('balancePath').value = s.balance_path||'';
+    document.getElementById('platformBase').value = s.platform_base_url||'';
+    document.getElementById('providerName').value = s.provider_name||'deepseek';
     priceTable = s.price_table || {};
     if (!priceTable._peak) priceTable._peak = {};
     document.getElementById('peakWindows').value =
@@ -949,12 +984,21 @@ function saveGlobal() {
     gateway_port: parseInt(document.getElementById('gwPort').value)||8787,
     conversation_cost_limit: parseFloat(document.getElementById('convLimit').value)||5,
     balance_poll_minutes: parseInt(document.getElementById('balancePoll').value)||10,
+    upstream_base_url: document.getElementById('upstreamBase').value.trim(),
+    balance_path: document.getElementById('balancePath').value.trim()||'/user/balance',
+    platform_base_url: document.getElementById('platformBase').value.trim(),
+    codex_provider_name: document.getElementById('providerName').value.trim()||'deepseek',
     price_table: priceTable,
   };
-  api.save_settings(JSON.stringify(data)).then(function(){
+  api.save_settings(JSON.stringify(data)).then(function(r){
+    if (r && r.success===false) {
+      showSkStatus(r.error||'保存失败','error');
+      return;
+    }
     api.reload_gateway_config().then(function(){
       showSkStatus('全局配置已保存并生效','success');
       loadGatewayStatus();
+      loadSkList();
     });
   });
 }
@@ -1008,6 +1052,491 @@ function loadEvents() {
   });
 }
 
+// ===== Codex sync (cloud folder) =====
+function renderSyncStatus(st, extra) {
+  var box = document.getElementById('syncStatusBox');
+  if (!st) { box.textContent = '--'; return; }
+  var h = '';
+  h += st.exists
+    ? '<span class="status-badge success">目录就绪</span>'
+    : '<span class="status-badge error">目录不可用</span>';
+  h += ' 远端 '+Number(st.files||0)+' 个文件 | 本机 '+Number(st.local_files||0)+
+       ' 个 | 冲突 '+Number(st.conflicts||0);
+  var db = st.db_counts || {}, metaRows = 0;
+  for (var k in db) metaRows += Number(db[k]||0);
+  h += ' | 元数据 '+metaRows+' 行';
+  if (st.memories !== undefined) h += ' | 记忆 '+Number(st.memories||0)+' 条';
+  if (st.last_sync) h += ' | 上次同步 '+esc(st.last_sync);
+  if (st.codex_home) h += '<br>本机 Codex 目录：'+esc(st.codex_home);
+  if (extra) h += '<br>'+extra;
+  box.innerHTML = h;
+}
+
+function loadSyncForm() {
+  api.get_codex_sync_status().then(function(st){
+    if (!st) return;
+    T('toggleSyncEnabled', !!st.enabled);
+    T('toggleSyncAuto', st.auto!==false);
+    document.getElementById('syncDir').value = st.dir||'';
+    document.getElementById('syncInterval').value = st.interval||15;
+    renderSyncStatus(st);
+  }).catch(function(){});
+}
+
+function saveSyncSettings() {
+  var payload = {
+    codex_sync_enabled: O('toggleSyncEnabled'),
+    codex_sync_auto: O('toggleSyncAuto'),
+    codex_sync_interval_minutes: parseInt(document.getElementById('syncInterval').value)||15,
+    codex_sync_dir: document.getElementById('syncDir').value.trim(),
+  };
+  api.save_codex_sync_settings(JSON.stringify(payload)).then(function(r){
+    if (r && r.warning) {
+      showSkStatus(r.warning, 'error');
+    } else {
+      showSkStatus('同步设置已保存', 'success');
+    }
+    loadSyncForm();
+  }).catch(function(){
+    showSkStatus('同步设置保存失败', 'error');
+  });
+}
+
+function runSync(mode) {
+  var label = mode==='push' ? '上传' : (mode==='pull' ? '下载' : '双向同步');
+  showSkStatus(label+'中...', 'info');
+  api.run_codex_sync(mode).then(function(r){
+    if (!r || r.error) {
+      showSkStatus((r&&r.error)||'同步失败', 'error');
+      loadSyncForm();
+      return;
+    }
+    var text = '上传 '+Number(r.pushed||0)+' / 下载 '+Number(r.pulled||0)+
+               ' / 合并 '+Number(r.merged||0)+' / 删除 '+Number(r.removed||0)+
+               ' / 冲突 '+((r.conflicts||[]).length);
+    var db = r.db || {}, dbImport = 0, dbPush = 0;
+    for (var k in db) {
+      if (db[k] && !db[k].error) {
+        dbImport += Number(db[k].imported||0);
+        dbPush += Number(db[k].pushed||0);
+      }
+    }
+    if (dbImport || dbPush) {
+      text += ' / 元数据 导入 '+dbImport+' 推送 '+dbPush;
+    }
+    if ((r.errors||[]).length) text += ' / 错误 '+(r.errors||[]).length;
+    showSkStatus(label+'完成：'+text, (r.conflicts||[]).length?'info':'success');
+    renderSyncStatus(r.status, text);
+    loadGatewayStatus();
+    loadSkList();
+  }).catch(function(){
+    showSkStatus('同步调用失败', 'error');
+  });
+}
+
+function chooseSyncDir() {
+  api.choose_codex_sync_dir().then(function(r){
+    if (r && r.path) {
+      document.getElementById('syncDir').value = r.path;
+      showSkStatus('已选择目录，记得保存同步设置', 'info');
+    }
+  }).catch(function(){});
+}
+
+function openSyncDir() {
+  api.open_codex_sync_dir().then(function(r){
+    if (!r || !r.opened) showSkStatus('目录不存在或无法打开', 'error');
+  }).catch(function(){});
+}
+
+// ===== Manual next-conversation SK =====
+function saveManualNextSk() {
+  var select = document.getElementById('manualNextSk');
+  if (!select) return;
+  api.set_manual_next_sk(select.value).then(function(result){
+    if (!result || result.success === false) {
+      showSkStatus((result&&result.error)||'切换 SK 失败', 'error');
+      return;
+    }
+    showSkStatus(
+      select.value ? '已指定新对话 SK，仅影响后续新对话' : '已恢复自动调度',
+      'success');
+    loadSkList();
+  }).catch(function(){
+    showSkStatus('切换 SK 失败', 'error');
+  });
+}
+
+// ===== Development environment =====
+var devWorkspacePaths = [];
+var devDependencyRoots = [];
+
+function renderDevWorkspaces() {
+  var box = document.getElementById('devWorkspaceList');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!devWorkspacePaths.length) {
+    var empty = document.createElement('div');
+    empty.className = 'dev-workspace-empty';
+    empty.textContent = '尚未配置工作区';
+    box.appendChild(empty);
+    return;
+  }
+  devWorkspacePaths.forEach(function(path){
+    var row = document.createElement('div');
+    row.className = 'dev-workspace-item';
+    var label = document.createElement('span');
+    label.className = 'dev-workspace-path';
+    label.textContent = path;
+    label.title = path;
+    var remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'dev-workspace-remove';
+    remove.textContent = '移除';
+    remove.addEventListener('click', function(){
+      devWorkspacePaths = devWorkspacePaths.filter(function(value){
+        return value !== path;
+      });
+      renderDevWorkspaces();
+      saveDevWorkspaces();
+    });
+    row.appendChild(label);
+    row.appendChild(remove);
+    box.appendChild(row);
+  });
+}
+
+function saveDevWorkspaces() {
+  api.save_settings(JSON.stringify({
+    dev_vscode_workspaces: devWorkspacePaths.slice()
+  })).then(function(result){
+    if (result && result.success === false) {
+      showSkStatus(result.error||'保存 VS Code 工作区失败','error');
+      return;
+    }
+    showSkStatus('VS Code 工作区配置已保存','success');
+  }).catch(function(){
+    showSkStatus('保存 VS Code 工作区失败','error');
+  });
+}
+
+function addDevWorkspaces(kind) {
+  api.choose_dev_workspaces(kind).then(function(result){
+    if (result && result.error) {
+      showSkStatus(result.error,'error');
+      return;
+    }
+    var selected = (result&&result.paths)||[];
+    var existing = {};
+    devWorkspacePaths.forEach(function(path){
+      existing[path.toLowerCase()] = true;
+    });
+    selected.forEach(function(path){
+      if (!existing[path.toLowerCase()]) {
+        devWorkspacePaths.push(path);
+        existing[path.toLowerCase()] = true;
+      }
+    });
+    renderDevWorkspaces();
+    if (selected.length) saveDevWorkspaces();
+  }).catch(function(){
+    showSkStatus('选择 VS Code 工作区失败','error');
+  });
+}
+
+function renderDevDependencies() {
+  var box = document.getElementById('devDependencyList');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!devDependencyRoots.length) {
+    var empty = document.createElement('div');
+    empty.className = 'dev-workspace-empty';
+    empty.textContent = '尚未配置依赖目录';
+    box.appendChild(empty);
+    return;
+  }
+  devDependencyRoots.forEach(function(path){
+    var row = document.createElement('div');
+    row.className = 'dev-workspace-item';
+    var label = document.createElement('span');
+    label.className = 'dev-workspace-path';
+    label.textContent = path;
+    label.title = path;
+    var remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'dev-workspace-remove';
+    remove.textContent = '移除';
+    remove.addEventListener('click', function(){
+      devDependencyRoots = devDependencyRoots.filter(
+        function(value){ return value !== path; }
+      );
+      renderDevDependencies();
+      saveDevDependencies();
+    });
+    row.appendChild(label);
+    row.appendChild(remove);
+    box.appendChild(row);
+  });
+}
+
+function saveDevDependencies() {
+  api.save_settings(JSON.stringify({
+    dev_dependency_roots: devDependencyRoots.slice()
+  })).then(function(result){
+    if (result && result.success === false) {
+      showSkStatus(result.error||'保存依赖目录失败','error');
+      return;
+    }
+    showSkStatus('依赖目录配置已保存','success');
+  }).catch(function(){
+    showSkStatus('保存依赖目录失败','error');
+  });
+}
+
+function addDevDependency() {
+  api.choose_dev_workspaces('folder').then(function(result){
+    if (result && result.error) {
+      showSkStatus(result.error,'error');
+      return;
+    }
+    var selected = (result&&result.paths)||[];
+    var existing = {};
+    devDependencyRoots.forEach(function(path){
+      existing[path.toLowerCase()] = true;
+    });
+    selected.forEach(function(path){
+      if (!existing[path.toLowerCase()]) {
+        devDependencyRoots.push(path);
+        existing[path.toLowerCase()] = true;
+      }
+    });
+    renderDevDependencies();
+    if (selected.length) saveDevDependencies();
+  }).catch(function(){
+    showSkStatus('选择依赖目录失败','error');
+  });
+}
+
+function renderDevValidation(result) {
+  var box = document.getElementById('devPathStatus');
+  if (!box) return;
+  if (!result || !result.checks) {
+    box.textContent = '路径检测失败';
+    return;
+  }
+  var h = '';
+  for (var i=0;i<result.checks.length;i++) {
+    var item = result.checks[i];
+    var cls = item.status === 'link_valid' ? 'success' :
+      (item.path_required || item.status === 'link_wrong_target'
+        ? 'error' : 'info');
+    h += '<div><span class="status-badge '+cls+'">'+
+      (item.field === 'codex_home' ? 'CodexHome' : 'Work')+
+      '</span> '+esc(item.message||item.status)+'</div>';
+  }
+  box.innerHTML = h;
+}
+
+function loadDevEnvironment() {
+  var input = document.getElementById('devPortableRoot');
+  if (!input) return;
+  api.get_settings().then(function(settings){
+    input.value = (settings&&settings.dev_portable_root)||'';
+    var configured = (settings&&settings.dev_vscode_workspaces)||[];
+    if (typeof configured === 'string') configured = [configured];
+    devWorkspacePaths = configured.slice();
+    renderDevWorkspaces();
+    var dependencies =
+      (settings&&settings.dev_dependency_roots)||[];
+    if (typeof dependencies === 'string') dependencies = [dependencies];
+    devDependencyRoots = dependencies.slice();
+    renderDevDependencies();
+  });
+  api.validate_dev_paths().then(function(result){
+    renderDevValidation(result);
+    var op = document.getElementById('devOperationStatus');
+    if (op && result && result.settings) {
+      document.getElementById('devPortableRoot').value =
+        result.settings.portable_root || '';
+    }
+  }).catch(function(){
+    renderDevValidation(null);
+  });
+}
+
+function showDevOperation(result) {
+  var box = document.getElementById('devOperationStatus');
+  if (!box) return;
+  if (result && result.status === 'path_required') {
+    var missing = (result.path_required||[])[0] || {};
+    box.innerHTML = '<span class="status-badge error">路径无效</span> '+
+      esc(missing.message||'请选择正确的开发盘目录');
+    chooseDevRoot(true);
+    return;
+  }
+  if (result && result.status === 'target_not_empty') {
+    box.innerHTML = '<span class="status-badge info">需要确认</span> '+
+      esc(result.message||'E 盘目标目录已有文件');
+    return;
+  }
+  if (result && result.status === 'git_check_failed') {
+    box.innerHTML = '<span class="status-badge error">检查失败</span> '+
+      esc(result.error||'无法检查所有 Git 仓库，未关闭任何程序');
+    return;
+  }
+  if (result && result.status === 'setup_required') {
+    box.innerHTML = '<span class="status-badge info">需要初始化</span> '+
+      '请先确认首次迁移或修复链接';
+    renderDevValidation({checks:(result.actions_required||[])});
+    return;
+  }
+  var ok = result && result.success !== false && result.status !== 'failed';
+  box.innerHTML = '<span class="status-badge '+(ok?'success':'error')+'">'+
+    (ok?'完成':'失败')+'</span> '+
+    esc((result&&(result.message||result.error))||'');
+  loadDevEnvironment();
+}
+
+var appConfirmResolve = null;
+
+function closeAppConfirm(accepted) {
+  var overlay = document.getElementById('appConfirmOverlay');
+  if (overlay) overlay.hidden = true;
+  var resolve = appConfirmResolve;
+  appConfirmResolve = null;
+  if (resolve) resolve(accepted);
+}
+
+function showAppConfirm(title, message) {
+  return new Promise(function(resolve) {
+    if (appConfirmResolve) appConfirmResolve(false);
+    appConfirmResolve = resolve;
+    document.getElementById('appConfirmTitle').textContent = title;
+    document.getElementById('appConfirmMessage').textContent = message;
+    document.getElementById('appConfirmOverlay').hidden = false;
+    setTimeout(function() {
+      document.getElementById('appConfirmOk').focus();
+    }, 0);
+  });
+}
+
+function chooseDevRoot(continueStart) {
+  api.choose_dev_path('portable_root').then(function(result){
+    if (!result || !result.path) return;
+    document.getElementById('devPortableRoot').value = result.path;
+    renderDevValidation(result.validation);
+    showSkStatus('开发盘目录已保存', 'success');
+    if (continueStart && result.success !== false) startDevEnvironment();
+  }).catch(function(){
+    showSkStatus('选择开发盘目录失败', 'error');
+  });
+}
+
+function validateDevEnvironment() {
+  api.validate_dev_paths().then(renderDevValidation).catch(function(){
+    renderDevValidation(null);
+  });
+}
+
+function startDevEnvironment() {
+  api.start_dev_environment().then(showDevOperation).catch(function(){
+    showDevOperation({success:false,error:'启动调用失败'});
+  });
+}
+
+function stopDevEnvironment() {
+  api.stop_dev_environment().then(function(result){
+    if (result && result.status === 'dirty_repositories') {
+      confirmDirtyStop(result);
+      return;
+    }
+    showDevOperation(result);
+  }).catch(function(){
+    showDevOperation({success:false,error:'安全收工调用失败'});
+  });
+}
+
+function confirmDirtyStop(result) {
+  var repositories = result.repositories || [];
+  var lines = repositories.map(function(item){
+    return '• '+(item.name||item.path)+'（'+item.change_count+' 项修改）';
+  }).join('\n');
+  showAppConfirm(
+    '发现未提交修改',
+    (result.message||'以下仓库存在未提交修改。')+
+    '\n\n'+lines+
+    '\n\n请先确认编辑器中的内容已经保存。确认后将关闭 VS Code 和 Codex。'
+  ).then(function(confirmed){
+    if (!confirmed) {
+      showDevOperation({success:false,error:'已取消，未关闭任何程序。'});
+      return;
+    }
+    return api.stop_dev_environment(true).then(showDevOperation);
+  }).catch(function(){
+    showDevOperation({success:false,error:'安全收工调用失败'});
+  });
+}
+
+function initializeDevEnvironment() {
+  showAppConfirm(
+    '首次迁移',
+    '首次迁移要求 Codex 和打开 Work 的 VS Code 已经退出。'+
+    '程序会复制并校验 CodexHome、Work，然后创建目录联接。'+
+    '\n\n是否继续？'
+  ).then(function(confirmed){
+    if (!confirmed) return;
+    return api.initialize_dev_environment(true).then(function(result){
+      if (!result || result.status !== 'target_not_empty') {
+        showDevOperation(result);
+        return;
+      }
+      return showAppConfirm(
+        '采用 E 盘现有文件',
+        (result.message||'目标目录已有文件。')+
+        '\n\n确认后不会改写 E 盘文件，只会先备份当前源目录，'+
+        '再让原路径链接到 E 盘目录。'
+      ).then(function(adopt){
+        if (!adopt) {
+          showDevOperation({
+            success:false,
+            error:'已取消，未修改任何目录。'
+          });
+          return;
+        }
+        return api.initialize_dev_environment(true, true)
+          .then(showDevOperation);
+      });
+    });
+  }).catch(function(){
+    showDevOperation({success:false,error:'首次迁移调用失败'});
+  });
+}
+
+function repairDevLinks() {
+  api.validate_dev_paths().then(function(validation){
+    var checks = (validation&&validation.checks)||[];
+    var allValid = checks.length > 0 && checks.every(function(item){
+      return item.status === 'link_valid';
+    });
+    if (allValid) {
+      showDevOperation({
+        success:true,
+        message:'链接均有效，无需修复。'
+      });
+      return;
+    }
+    return showAppConfirm(
+      '修复链接',
+      '确认删除指向错误目标的目录联接，并重新连接到当前配置的 E 盘目录？'
+    ).then(function(confirmed){
+      if (!confirmed) return;
+      return api.repair_dev_links().then(showDevOperation);
+    });
+  }).catch(function(){
+    showDevOperation({success:false,error:'链接修复调用失败'});
+  });
+}
+
 window._onNotify = function(n) {
   var el = document.getElementById('notifyBanner');
   el.textContent = (n&&n.message)||'';
@@ -1018,6 +1547,12 @@ window._onNotify = function(n) {
 
 document.getElementById('btnOpenSk').addEventListener('click',function(){showPanel('sk')});
 document.getElementById('btnSkBack').addEventListener('click',function(){showPanel('settings')});
+document.getElementById('btnSettingsClose').addEventListener('click',function(){
+  api.hide_window();
+});
+document.getElementById('btnSkClose').addEventListener('click',function(){
+  api.hide_window();
+});
 document.getElementById('btnAddSk').addEventListener('click',addSk);
 document.getElementById('btnSaveSk').addEventListener('click',saveSk);
 document.getElementById('btnCancelSk').addEventListener('click',function(){
@@ -1026,6 +1561,52 @@ document.getElementById('btnCancelSk').addEventListener('click',function(){
 document.getElementById('btnApplyGateway').addEventListener('click',applyGateway);
 document.getElementById('btnRestoreGateway').addEventListener('click',restoreGateway);
 document.getElementById('btnSaveGlobal').addEventListener('click',saveGlobal);
+document.getElementById('btnSyncSave').addEventListener('click',saveSyncSettings);
+document.getElementById('btnChooseSyncDir').addEventListener('click',chooseSyncDir);
+document.getElementById('btnOpenSyncDir').addEventListener('click',openSyncDir);
+document.getElementById('btnSyncMerge').addEventListener('click',function(){runSync('merge')});
+document.getElementById('btnSyncPush').addEventListener('click',function(){runSync('push')});
+document.getElementById('btnSyncPull').addEventListener('click',function(){runSync('pull')});
+document.getElementById('btnSaveNextSk').addEventListener('click',saveManualNextSk);
+document.getElementById('btnChooseDevRoot').addEventListener('click',function(){
+  chooseDevRoot(false);
+});
+document.getElementById('btnAddDevWorkspaceFile').addEventListener(
+  'click',
+  function(){ addDevWorkspaces('file'); }
+);
+document.getElementById('btnAddDevWorkspaceFolder').addEventListener(
+  'click',
+  function(){ addDevWorkspaces('folder'); }
+);
+document.getElementById('btnAddDevDependency').addEventListener(
+  'click',
+  addDevDependency
+);
+document.getElementById('btnDevValidate').addEventListener('click',validateDevEnvironment);
+document.getElementById('btnDevStart').addEventListener('click',startDevEnvironment);
+document.getElementById('btnDevStop').addEventListener('click',stopDevEnvironment);
+document.getElementById('btnDevMigrate').addEventListener('click',initializeDevEnvironment);
+document.getElementById('btnDevRepair').addEventListener('click',repairDevLinks);
+document.getElementById('appConfirmOk').addEventListener('click',function(){
+  closeAppConfirm(true);
+});
+document.getElementById('appConfirmCancel').addEventListener('click',function(){
+  closeAppConfirm(false);
+});
+document.getElementById('appConfirmOverlay').addEventListener(
+  'click',
+  function(event){
+    if (event.target === this) closeAppConfirm(false);
+  }
+);
+document.addEventListener('keydown',function(event){
+  if (event.key === 'Escape' &&
+      !document.getElementById('appConfirmOverlay').hidden) {
+    event.preventDefault();
+    closeAppConfirm(false);
+  }
+});
 
 // ===== Model filter (names come from the platform response) =====
 function renderModelFilter() {
@@ -1069,23 +1650,6 @@ function ensureModelNames(callback) {
   }).catch(function(){ if (callback) callback(); });
 }
 
-function loadAutoStartStatus() {
-  api.get_autostart_status().then(function(s){
-    if (!s) return;
-    renderAutoStartStatus(s);
-  }).catch(function(){});
-}
-
-function renderAutoStartStatus(s) {
-  var box = document.getElementById('autoStartStatus');
-  if (!box) return;
-  if (!s.enabled) { box.textContent = '未启用'; return; }
-  var parts = ['注册表启动项：'+(s.registry_ok?'已写入':'未写入'),
-               '启动文件夹快捷方式：'+(s.shortcut_ok?'已写入':'未写入')];
-  if (!s.target_exists) parts.push('目标文件不存在');
-  box.textContent = parts.join(' | ');
-}
-
 function loadEgressStatus() {
   api.get_egress_status().then(function(s){
     var box = document.getElementById('egressHint');
@@ -1107,7 +1671,6 @@ function loadForm() {
     document.getElementById('platformToken').value = s.platform_token || '';
     document.getElementById('platformCookie').value = s.platform_cookie || '';
     document.getElementById('refreshInterval').value = String(s.refresh_interval_minutes||10);
-    T('toggleAutoStart',!!s.auto_start);
     T('toggleAlert',!!s.alert_enabled);
     T('toggleSystemProxy',!!s.use_system_proxy);
     T('toggleDirectInterface',s.direct_interface!==false);
@@ -1116,7 +1679,6 @@ function loadForm() {
     if(s.hidden_models)hiddenModels=s.hidden_models.slice();
     renderModelFilter();
     loadModelNames();
-    loadAutoStartStatus();
     loadEgressStatus();
     var cur=document.body.className.replace('theme-','')||'glass';
     document.querySelectorAll('.theme-opt').forEach(function(el){el.classList.toggle('active',el.dataset.theme===cur)});
@@ -1143,7 +1705,7 @@ document.getElementById('btnSave').addEventListener('click',function(){
     platform_token:document.getElementById('platformToken').value.trim(),
     platform_cookie:document.getElementById('platformCookie').value.trim(),
     refresh_interval_minutes:parseInt(document.getElementById('refreshInterval').value),
-    auto_start:O('toggleAutoStart'),alert_enabled:O('toggleAlert'),
+    alert_enabled:O('toggleAlert'),
     alert_balance_threshold:parseFloat(document.getElementById('alertBalance').value)||10,
     alert_daily_threshold:parseFloat(document.getElementById('alertDaily').value)||50,
     theme:document.body.className.replace('theme-',''),hidden_models:hiddenModels.slice(),
@@ -1154,7 +1716,6 @@ document.getElementById('btnSave').addEventListener('click',function(){
     var ok=!r||r.success!==false;
     document.getElementById('saveStatus').innerHTML='<span class="status-badge '+
       (ok?'success':'error')+'">'+(ok?'已保存':'保存失败：'+esc(r.error||''))+'</span>';
-    if(r&&r.auto_start)renderAutoStartStatus(r.auto_start);
     loadEgressStatus();
     if(window._onCfg)window._onCfg(d);
     startTimer(d.refresh_interval_minutes);
@@ -1174,6 +1735,7 @@ api.get_settings().then(function(s){
 });
 refreshData();
 renderSkTabs();
+renderManualNextSk();
 ensureClearConvsButton();
 startRecentTimer(5);
 window._onCfg = function(d){

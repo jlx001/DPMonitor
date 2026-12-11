@@ -2,11 +2,12 @@
 Build script — packaging DeepSeek Monitor into a single Windows executable.
 Usage: python build.py
 """
+import argparse
 import os
 import subprocess
 import sys
 
-APP_VERSION = "1.0.9"
+APP_VERSION = "1.1.0"
 VERSION_FILE = "version_info.txt"
 EXE_NAME = "DeepSeekMonitor-{}".format(APP_VERSION)
 
@@ -52,13 +53,21 @@ def _write_version_info(base):
     return path
 
 
-def build():
+def build(output_root=None):
     base = os.path.dirname(os.path.abspath(__file__))
     version_info = _write_version_info(base)
+    output_root = os.path.abspath(output_root or os.path.join(base, "dist"))
+    dist_path = os.path.join(output_root, "dist")
+    work_path = os.path.join(output_root, "work")
+    os.makedirs(dist_path, exist_ok=True)
 
     cmd = [
         sys.executable, "-m", "PyInstaller",
         "--onedir", "--windowed",
+        "--noconfirm",
+        "--distpath", dist_path,
+        "--workpath", work_path,
+        "--specpath", output_root,
         "--name", EXE_NAME,
         "--version-file", version_info,
         "--add-data", f"{os.path.join(base, 'web')};web",
@@ -77,14 +86,36 @@ def build():
         "--hidden-import", "router.conversation",
         "--hidden-import", "router.usage_store",
         "--hidden-import", "router.notifier",
+        "--hidden-import", "router.upstream",
+        "--hidden-import", "codex_sync",
+        "--hidden-import", "codex_db_sync",
         "--hidden-import", "codex_integration",
+        "--hidden-import", "dev_environment",
+        "--hidden-import", "dev_git_sync",
+        "--hidden-import", "dev_ipc",
+        "--hidden-import", "process_control",
+        "--hidden-import", "vscode_profiles",
+        "--hidden-import", "usage_snapshot",
+        "--hidden-import", "win32com.client",
+        "--hidden-import", "win32timezone",
+        "--hidden-import", "win32api",
+        "--hidden-import", "win32con",
+        "--hidden-import", "win32file",
+        "--hidden-import", "win32gui",
+        "--hidden-import", "win32pipe",
+        "--hidden-import", "win32process",
+        "--hidden-import", "win32security",
+        "--hidden-import", "pywintypes",
         "--hidden-import", "sqlite3",
         os.path.join(base, "main.py"),
     ]
 
     print("Building DeepSeekMonitor.exe ...")
     subprocess.check_call(cmd)
-    print("\nDone! Output: dist/{}.exe".format(EXE_NAME))
+    print("\nDone! Output: {}\\{}".format(dist_path, EXE_NAME))
 
 if __name__ == "__main__":
-    build()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output-root")
+    arguments = parser.parse_args()
+    build(arguments.output_root)
