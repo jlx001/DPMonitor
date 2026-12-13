@@ -7,7 +7,7 @@ import os
 import subprocess
 import sys
 
-APP_VERSION = "1.1.2"
+APP_VERSION = "1.1.4"
 VERSION_FILE = "version_info.txt"
 EXE_NAME = "DeepSeekMonitor-{}".format(APP_VERSION)
 

@@ -1,6 +1,7 @@
 """Process selection and guarded shutdown for development tooling."""
 import ctypes
 import os
+import shutil
 import subprocess
 import time
 from dataclasses import dataclass
@@ -288,8 +289,43 @@ def is_codex_desktop_process(process):
     )
 
 
-def vscode_process_rules(path_prefix=r"D:\tools\Microsoft VS Code"):
-    return [ProcessRule(name="Code.exe", path_prefix=path_prefix)]
+def vscode_install_root(which=None):
+    resolver = which or shutil.which
+    command = resolver("code")
+    if command:
+        command_path = os.path.normpath(os.path.abspath(command))
+        command_dir = os.path.dirname(command_path)
+        if os.path.basename(command_dir).casefold() == "bin":
+            return os.path.dirname(command_dir)
+        return command_dir
+
+    candidates = []
+    program_files = os.environ.get("ProgramFiles", "").strip()
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    if program_files:
+        candidates.append(
+            os.path.join(program_files, "Microsoft VS Code"))
+    if local_app_data:
+        candidates.append(
+            os.path.join(
+                local_app_data, "Programs", "Microsoft VS Code"))
+    for candidate in candidates:
+        if os.path.isdir(candidate):
+            return candidate
+    return ""
+
+
+def vscode_process_rules(path_prefix=None):
+    path_prefix = path_prefix or vscode_install_root()
+    if not path_prefix:
+        return []
+    normalized_root = os.path.normpath(path_prefix)
+    return [
+        ProcessRule(
+            name="Code.exe",
+            path_prefix=normalized_root + os.sep,
+        )
+    ]
 
 
 def is_vscode_desktop_process(process):

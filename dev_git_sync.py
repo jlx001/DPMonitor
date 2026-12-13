@@ -189,20 +189,31 @@ def compare_heads(local_head, remote_head, is_ancestor):
     return "diverged"
 
 
-def _commit_existing_repository(local_root, git_command):
+def _commit_existing_repository(
+        local_root, git_command, include_untracked=False):
     repository = os.path.join(local_root, ".git")
     entries = _status_entries(
-        git_command, repository, local_root)
+        git_command,
+        repository,
+        local_root,
+        include_untracked=include_untracked,
+    )
     if not entries:
         return {
             "committed": False,
             "ignored_deletions": [],
+            "untracked_scanned": include_untracked,
         }
+    stage_args = (
+        ["add", "-f", "-A", "--", "."]
+        if include_untracked
+        else ["add", "-f", "-u", "--", "."]
+    )
     _run_git(
         git_command,
         repository,
         local_root,
-        ["add", "-f", "-A", "--", "."],
+        stage_args,
     )
     ignored_deletions = [
         path for path, item in entries.items()
@@ -243,12 +254,13 @@ def _commit_existing_repository(local_root, git_command):
     return {
         "committed": committed,
         "ignored_deletions": ignored_deletions,
+        "untracked_scanned": include_untracked,
     }
 
 
 def sync_existing_repository(
         local_root, repository, git_command=None,
-        commit_changes=True):
+        commit_changes=True, include_untracked=False):
     local_root = normalize_path(local_root)
     repository = normalize_path(repository)
     git_command = git_command or resolve_git_command()
@@ -267,12 +279,16 @@ def sync_existing_repository(
 
     if commit_changes:
         auto_commit = _commit_existing_repository(
-            local_root, git_command)
+            local_root,
+            git_command,
+            include_untracked=include_untracked,
+        )
     else:
         auto_commit = {
             "committed": False,
             "ignored_deletions": [],
             "skipped": True,
+            "untracked_scanned": False,
         }
     local_head = _run_local_git(
         local_root,
@@ -450,7 +466,13 @@ def ensure_repository(local_root, repository, git_command=None):
     }
 
 
-def _status_entries(command, repository, worktree):
+def _status_entries(
+        command, repository, worktree, include_untracked=False):
+    untracked_mode = (
+        "--untracked-files=all"
+        if include_untracked
+        else "--untracked-files=no"
+    )
     completed = _run_git(
         command,
         repository,
@@ -459,7 +481,7 @@ def _status_entries(command, repository, worktree):
             "status",
             "--porcelain=v1",
             "-z",
-            "--untracked-files=all",
+            untracked_mode,
         ],
     )
     entries = {}
@@ -482,21 +504,33 @@ def _status_entries(command, repository, worktree):
 
 
 def commit_local_changes(local_root, repository, git_command=None,
-                         message_prefix="sync"):
+                         message_prefix="sync",
+                         include_untracked=False):
     repository_info = ensure_repository(
         local_root, repository, git_command)
     command = repository_info["git"]
     local_root = repository_info["local_root"]
     repository = repository_info["repository"]
-    entries = _status_entries(command, repository, local_root)
+    entries = _status_entries(
+        command,
+        repository,
+        local_root,
+        include_untracked=include_untracked,
+    )
     if not entries:
         return {
             "committed": False,
             "ignored_deletions": [],
+            "untracked_scanned": include_untracked,
         }
+    stage_args = (
+        ["add", "-f", "-A", "--", "."]
+        if include_untracked
+        else ["add", "-f", "-u", "--", "."]
+    )
     _run_git(
         command, repository, local_root,
-        ["add", "-f", "-A", "--", "."])
+        stage_args)
     ignored_deletions = [
         path for path, item in entries.items()
         if item["deleted"]
@@ -529,15 +563,19 @@ def commit_local_changes(local_root, repository, git_command=None,
     return {
         "committed": committed,
         "ignored_deletions": ignored_deletions,
+        "untracked_scanned": include_untracked,
     }
 
 
-def restore_latest_commit(local_root, repository, git_command=None):
+def restore_latest_commit(
+        local_root, repository, git_command=None,
+        include_untracked=False):
     committed = commit_local_changes(
         local_root,
         repository,
         git_command,
         message_prefix="auto-save before start",
+        include_untracked=include_untracked,
     )
     repository_info = ensure_repository(
         local_root, repository, git_command)
@@ -553,7 +591,9 @@ def restore_latest_commit(local_root, repository, git_command=None):
     }
 
 
-def _sync_items(items, portable_root, category, action, git_command=None):
+def _sync_items(
+        items, portable_root, category, action, git_command=None,
+        include_untracked=False):
     results = []
     errors = []
     seen = set()
@@ -575,13 +615,18 @@ def _sync_items(items, portable_root, category, action, git_command=None):
         try:
             if action == "start":
                 result = restore_latest_commit(
-                    local_root, repository, git_command)
+                    local_root,
+                    repository,
+                    git_command,
+                    include_untracked=include_untracked,
+                )
             else:
                 result = commit_local_changes(
                     local_root,
                     repository,
                     git_command,
                     message_prefix="stop {}".format(category),
+                    include_untracked=include_untracked,
                 )
             result.update({
                 "local_root": local_root,
@@ -600,11 +645,27 @@ def _sync_items(items, portable_root, category, action, git_command=None):
     }
 
 
-def sync_for_start(items, portable_root, category, git_command=None):
+def sync_for_start(
+        items, portable_root, category, git_command=None,
+        include_untracked=False):
     return _sync_items(
-        items, portable_root, category, "start", git_command)
+        items,
+        portable_root,
+        category,
+        "start",
+        git_command,
+        include_untracked=include_untracked,
+    )
 
 
-def sync_for_stop(items, portable_root, category, git_command=None):
+def sync_for_stop(
+        items, portable_root, category, git_command=None,
+        include_untracked=False):
     return _sync_items(
-        items, portable_root, category, "stop", git_command)
+        items,
+        portable_root,
+        category,
+        "stop",
+        git_command,
+        include_untracked=include_untracked,
+    )

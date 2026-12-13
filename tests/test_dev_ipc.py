@@ -1,6 +1,7 @@
 import json
 import time
 import unittest
+from unittest import mock
 
 from dev_ipc import IPCCommandDispatcher, NamedPipeControlServer
 from process_control import ProcessInfo
@@ -49,6 +50,16 @@ class IPCCommandDispatcherTest(unittest.TestCase):
             b'{"command":"shutdown_monitor","payload":{}}\n')
         self.assertTrue(response["ok"])
         self.assertTrue(response["data"]["success"])
+
+    def test_non_serializable_response_returns_an_error(self):
+        handler = mock.Mock()
+        handler.handle_command.return_value = {"callback": len}
+
+        response = IPCCommandDispatcher(handler).dispatch_line(
+            b'{"command":"get_snapshot","payload":{}}\n')
+
+        self.assertFalse(response["ok"])
+        self.assertIn("无法序列化", response["error"])
 
 
 class NamedPipeControlServerTest(unittest.TestCase):

@@ -1610,6 +1610,19 @@ function stopDevEnvironment() {
   });
 }
 
+function syncDependencyFiles() {
+  showAppConfirm(
+    '完整同步依赖',
+    '将检查所有依赖目录中的新增文件和已跟踪文件变化，'+
+    '文件较多时可能耗时较长。\n\n是否继续？'
+  ).then(function(confirmed){
+    if (!confirmed) return;
+    return api.sync_dependency_files().then(showDevOperation);
+  }).catch(function(){
+    showDevOperation({success:false,error:'依赖完整同步调用失败'});
+  });
+}
+
 function confirmDirtyStop(result) {
   var repositories = result.repositories || [];
   var lines = repositories.map(function(item){
@@ -1739,6 +1752,7 @@ document.getElementById('btnAddDevMapping').addEventListener(
 document.getElementById('btnDevValidate').addEventListener('click',validateDevEnvironment);
 document.getElementById('btnDevStart').addEventListener('click',startDevEnvironment);
 document.getElementById('btnDevStop').addEventListener('click',stopDevEnvironment);
+document.getElementById('btnSyncDependencies').addEventListener('click',syncDependencyFiles);
 document.getElementById('btnChooseDevMappingSource').addEventListener(
   'click', function(){ chooseDevMappingPath('devMappingSource'); }
 );

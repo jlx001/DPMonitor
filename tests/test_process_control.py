@@ -241,6 +241,19 @@ class ProcessSelectionTest(unittest.TestCase):
             [70],
         )
 
+    def test_vscode_rules_resolve_install_root_from_code_command(self):
+        with mock.patch.object(
+                process_control,
+                "shutil") as mocked_shutil:
+            mocked_shutil.which.return_value = (
+                r"D:\Program Files\Microsoft VS Code\bin\code.cmd")
+            rules = vscode_process_rules()
+
+        self.assertEqual(
+            rules[0].path_prefix,
+            "D:\\Program Files\\Microsoft VS Code" + os.sep,
+        )
+
     def test_vscode_helpers_are_not_desktop_processes(self):
         main = process(
             80,

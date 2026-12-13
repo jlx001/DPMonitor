@@ -45,7 +45,20 @@ class IPCCommandDispatcher:
             data = self._handler.handle_command(command, payload)
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
-        return {"ok": True, "data": data}
+        response = {"ok": True, "data": data}
+        try:
+            json.dumps(
+                response,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                default=_json_default,
+            )
+        except TypeError as exc:
+            return {
+                "ok": False,
+                "error": "响应无法序列化：{}".format(exc),
+            }
+        return response
 
 
 def current_user_sid():

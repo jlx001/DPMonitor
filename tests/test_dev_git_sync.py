@@ -88,6 +88,65 @@ class GitWorkspaceSyncTest(unittest.TestCase):
                 remote, "show", "main:dep.txt").stdout.strip()
             self.assertEqual(remote_head, "local")
 
+    def test_existing_repository_fast_sync_skips_untracked_files(self):
+        with tempfile.TemporaryDirectory() as root:
+            remote = os.path.join(root, "remote.git")
+            local = os.path.join(root, "local")
+            self._git(root, "init", "--bare", "-b", "main", remote)
+            self._git(root, "clone", remote, local)
+            self._configure(local)
+            with open(os.path.join(local, "dep.txt"), "w",
+                      encoding="utf-8") as handle:
+                handle.write("base")
+            self._git(local, "add", ".")
+            self._git(local, "commit", "-m", "base")
+            self._git(local, "push", "-u", "origin", "main")
+            with open(os.path.join(local, "dep.txt"), "w",
+                      encoding="utf-8") as handle:
+                handle.write("updated")
+            new_file = os.path.join(local, "new-package.bin")
+            with open(new_file, "wb") as handle:
+                handle.write(b"new")
+
+            with mock.patch.object(
+                    dev_git_sync,
+                    "_run_git",
+                    wraps=dev_git_sync._run_git,
+                ) as run_git:
+                result = dev_git_sync.sync_existing_repository(
+                    local,
+                    remote,
+                    include_untracked=False,
+                )
+
+            self.assertTrue(result["success"])
+            self.assertTrue(result["auto_commit"]["committed"])
+            self.assertFalse(
+                result["auto_commit"]["untracked_scanned"])
+            self.assertTrue(os.path.isfile(new_file))
+            updated = self._git(
+                remote, "show", "main:dep.txt").stdout.strip()
+            self.assertEqual(updated, "updated")
+            absent = subprocess.run(
+                [
+                    dev_git_sync.resolve_git_command(),
+                    "--git-dir",
+                    remote,
+                    "show",
+                    "main:new-package.bin",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(absent.returncode, 0)
+            status_args = [
+                call.args[3]
+                for call in run_git.call_args_list
+                if call.args and call.args[3][:1] == ["status"]
+            ]
+            self.assertEqual(len(status_args), 1)
+            self.assertIn("--untracked-files=no", status_args[0])
+
     def test_start_sync_skips_worktree_scan(self):
         with tempfile.TemporaryDirectory() as root:
             remote = os.path.join(root, "remote.git")
@@ -162,7 +221,11 @@ class GitWorkspaceSyncTest(unittest.TestCase):
                 portable, "VSCode", local)
 
             result = dev_git_sync.sync_for_start(
-                [local], portable, "VSCode")
+                [local],
+                portable,
+                "VSCode",
+                include_untracked=True,
+            )
 
             self.assertTrue(result["success"])
             self.assertTrue(os.path.isfile(
@@ -177,7 +240,11 @@ class GitWorkspaceSyncTest(unittest.TestCase):
             with open(config, "w", encoding="utf-8") as handle:
                 handle.write("first")
             dev_git_sync.sync_for_start(
-                [local], portable, "VSCode")
+                [local],
+                portable,
+                "VSCode",
+                include_untracked=True,
+            )
             with open(config, "w", encoding="utf-8") as handle:
                 handle.write("uncommitted")
             restored = dev_git_sync.sync_for_start(
@@ -199,7 +266,11 @@ class GitWorkspaceSyncTest(unittest.TestCase):
                     encoding="utf-8") as handle:
                 handle.write("first")
             dev_git_sync.sync_for_start(
-                [local], portable, "VSCode")
+                [local],
+                portable,
+                "VSCode",
+                include_untracked=True,
+            )
             with open(
                     os.path.join(local, "settings.json"),
                     "w",
@@ -212,7 +283,11 @@ class GitWorkspaceSyncTest(unittest.TestCase):
                 handle.write("new")
 
             result = dev_git_sync.sync_for_stop(
-                [local], portable, "VSCode")
+                [local],
+                portable,
+                "VSCode",
+                include_untracked=True,
+            )
 
             self.assertTrue(result["success"])
             self.assertTrue(result["items"][0]["committed"])
@@ -223,6 +298,61 @@ class GitWorkspaceSyncTest(unittest.TestCase):
             self.assertTrue(os.path.isfile(
                 os.path.join(local, "tasks.json")))
 
+    def test_stop_fast_mode_skips_untracked_files(self):
+        with tempfile.TemporaryDirectory() as root:
+            local = os.path.join(root, "local")
+            portable = os.path.join(root, "portable")
+            os.makedirs(local)
+            settings = os.path.join(local, "settings.json")
+            with open(settings, "w", encoding="utf-8") as handle:
+                handle.write("first")
+            dev_git_sync.sync_for_start(
+                [local],
+                portable,
+                "Dependencies",
+                include_untracked=True,
+            )
+            with open(settings, "w", encoding="utf-8") as handle:
+                handle.write("second")
+            new_file = os.path.join(local, "new-package.bin")
+            with open(new_file, "wb") as handle:
+                handle.write(b"new")
+
+            with mock.patch.object(
+                    dev_git_sync,
+                    "_run_git",
+                    wraps=dev_git_sync._run_git,
+                ) as run_git:
+                result = dev_git_sync.sync_for_stop(
+                    [local], portable, "Dependencies")
+
+            self.assertTrue(result["success"])
+            item = result["items"][0]
+            self.assertTrue(item["committed"])
+            self.assertFalse(item["untracked_scanned"])
+            self.assertTrue(os.path.isfile(new_file))
+            status_args = [
+                call.args[3]
+                for call in run_git.call_args_list
+                if call.args and call.args[3][:1] == ["status"]
+            ]
+            self.assertEqual(len(status_args), 1)
+            self.assertIn("--untracked-files=no", status_args[0])
+            committed = self._git(
+                local, "show", "HEAD:settings.json").stdout.strip()
+            self.assertEqual(committed, "second")
+            absent = subprocess.run(
+                [
+                    dev_git_sync.resolve_git_command(),
+                    "show",
+                    "HEAD:new-package.bin",
+                ],
+                cwd=local,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(absent.returncode, 0)
+
     def test_deletion_is_not_committed_and_is_restored(self):
         with tempfile.TemporaryDirectory() as root:
             local = os.path.join(root, "local")
@@ -232,7 +362,11 @@ class GitWorkspaceSyncTest(unittest.TestCase):
             with open(kept, "w", encoding="utf-8") as handle:
                 handle.write("keep")
             dev_git_sync.sync_for_start(
-                [local], portable, "VSCode")
+                [local],
+                portable,
+                "VSCode",
+                include_untracked=True,
+            )
             os.unlink(kept)
 
             result = dev_git_sync.sync_for_stop(
@@ -267,7 +401,11 @@ class GitWorkspaceSyncTest(unittest.TestCase):
                 handle.write("two")
 
             result = dev_git_sync.sync_for_stop(
-                [first, second], portable, "Dependencies")
+                [first, second],
+                portable,
+                "Dependencies",
+                include_untracked=True,
+            )
 
             self.assertTrue(result["success"])
             first_repo = result["items"][0]["repository"]

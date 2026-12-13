@@ -1528,7 +1528,8 @@ class Bridge:
         )
         return profile, missing
 
-    def _sync_dependency_mappings(self, action):
+    def _sync_dependency_mappings(
+            self, action, include_untracked=False):
         results = []
         errors = []
         portable_root = _expand_path(
@@ -1543,6 +1544,7 @@ class Bridge:
                         source,
                         repository,
                         commit_changes=(action == "stop"),
+                        include_untracked=include_untracked,
                     )
                 else:
                     sync_function = (
@@ -1550,7 +1552,11 @@ class Bridge:
                         if action == "start"
                         else dev_git_sync.sync_for_stop)
                     result = sync_function(
-                        [source], portable_root, "Dependencies")
+                        [source],
+                        portable_root,
+                        "Dependencies",
+                        include_untracked=include_untracked,
+                    )
                     if (result.get("items")
                             and isinstance(result["items"][0], dict)):
                         result.update(result["items"][0])
@@ -1572,6 +1578,34 @@ class Bridge:
             "success": not errors,
             "items": results,
             "errors": errors,
+        }
+
+    def sync_dependency_files(self):
+        sync_result = self._sync_dependency_mappings(
+            "stop",
+            include_untracked=True,
+        )
+        committed = sum(
+            1 for item in (sync_result.get("items") or [])
+            if item.get("committed")
+        )
+        if not sync_result.get("success"):
+            errors = sync_result.get("errors") or []
+            detail = "；".join(
+                str(item.get("error") or item.get("path") or "")
+                for item in errors
+            )
+            return {
+                "success": False,
+                "status": "failed",
+                "error": detail or "依赖完整同步失败",
+                "dependency_sync": sync_result,
+            }
+        return {
+            "success": True,
+            "status": "completed",
+            "message": "依赖完整扫描完成，提交 {} 项变化".format(committed),
+            "dependency_sync": sync_result,
         }
 
     def _prepare_vscode_workspace_configs(self, workspace_paths):
@@ -1604,6 +1638,7 @@ class Bridge:
                 config_sources,
                 portable_root,
                 "VSCode",
+                include_untracked=True,
             )
             if not workspace_sync.get("success"):
                 raise OSError(
@@ -1750,6 +1785,7 @@ class Bridge:
                 config_sources,
                 portable_root,
                 "VSCode",
+                include_untracked=True,
             )
             dependency_sync = self._sync_dependency_mappings("stop")
         except (OSError, ValueError) as exc:

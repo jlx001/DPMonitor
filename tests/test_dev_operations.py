@@ -387,6 +387,15 @@ class DevOperationFlowTest(unittest.TestCase):
                     return_value=[codex_process, code_process]), \
                 mock.patch.object(
                     main.process_control,
+                    "vscode_process_rules",
+                    return_value=[
+                        main.process_control.ProcessRule(
+                            name="Code.exe",
+                            path_prefix=r"D:\tools\Microsoft VS Code",
+                        )
+                    ]), \
+                mock.patch.object(
+                    main.process_control,
                     "close_process_rules",
                     side_effect=close_processes):
             result = bridge.start_dev_environment()
@@ -798,6 +807,22 @@ class CodexLaunchTest(unittest.TestCase):
 
 
 class StopGuardTest(unittest.TestCase):
+
+    def test_full_dependency_sync_requests_untracked_scan(self):
+        bridge = main.Bridge()
+        bridge._sync_dependency_mappings = mock.Mock(return_value={
+            "success": True,
+            "items": [{"committed": True}],
+            "errors": [],
+        })
+
+        result = bridge.sync_dependency_files()
+
+        self.assertTrue(result["success"])
+        bridge._sync_dependency_mappings.assert_called_once_with(
+            "stop",
+            include_untracked=True,
+        )
 
     def test_dirty_repositories_cancel_keeps_all_processes_running(self):
         bridge = main.Bridge()

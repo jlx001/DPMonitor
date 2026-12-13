@@ -388,17 +388,19 @@ class SwitchMappingTest(unittest.TestCase):
     def test_no_baseline_link_is_not_removed_on_unmount(self):
         shutil.rmtree(self.source)
         os.makedirs(self.source)
+        remove_link = mock.Mock()
 
         result = dev_environment.unmount_mapping(
             self.mapping,
             is_link=lambda _path: True,
             link_target=lambda _path: self.target,
-            remove_link=mock.Mock(),
+            remove_link=remove_link,
         )
 
         self.assertTrue(result["ok"])
         self.assertEqual(result["status"], "retained_no_baseline")
-        result["remove_link"].assert_not_called()
+        self.assertNotIn("remove_link", result)
+        remove_link.assert_not_called()
 
     def test_blocking_process_prevents_rename(self):
         result = dev_environment.mount_mapping(

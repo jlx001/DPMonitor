@@ -643,7 +643,6 @@ def unmount_mapping(mapping, is_link=None, link_target=None,
             "ok": True,
             "status": "retained_no_baseline",
             "source": source,
-            "remove_link": remove_link,
         }
     if release_processes is not None:
         release = release_processes(source)
