@@ -1,4 +1,5 @@
 import os
+import subprocess
 import tempfile
 import unittest
 
@@ -6,6 +7,85 @@ import dev_git_sync
 
 
 class GitWorkspaceSyncTest(unittest.TestCase):
+
+    def test_compare_heads_detects_remote_descendant(self):
+        self.assertEqual(
+            dev_git_sync.compare_heads(
+                "local",
+                "remote",
+                lambda older, newer:
+                    older == "local" and newer == "remote",
+            ),
+            "remote_newer",
+        )
+
+    def test_compare_heads_detects_divergence_without_time(self):
+        self.assertEqual(
+            dev_git_sync.compare_heads(
+                "a",
+                "b",
+                lambda _older, _newer: False,
+            ),
+            "diverged",
+        )
+
+    def test_existing_repository_fast_forwards_to_remote(self):
+        with tempfile.TemporaryDirectory() as root:
+            remote = os.path.join(root, "remote.git")
+            local = os.path.join(root, "local")
+            peer = os.path.join(root, "peer")
+            self._git(root, "init", "--bare", "-b", "main", remote)
+            self._git(root, "clone", remote, local)
+            self._configure(local)
+            with open(os.path.join(local, "dep.txt"), "w",
+                      encoding="utf-8") as handle:
+                handle.write("base")
+            self._git(local, "add", ".")
+            self._git(local, "commit", "-m", "base")
+            self._git(local, "push", "-u", "origin", "main")
+            self._git(root, "clone", remote, peer)
+            self._configure(peer)
+            with open(os.path.join(peer, "dep.txt"), "w",
+                      encoding="utf-8") as handle:
+                handle.write("remote")
+            self._git(peer, "add", ".")
+            self._git(peer, "commit", "-m", "remote")
+            self._git(peer, "push", "origin", "main")
+
+            result = dev_git_sync.sync_existing_repository(
+                local, remote)
+
+            self.assertTrue(result["success"])
+            self.assertEqual(result["status"], "remote_newer")
+            with open(os.path.join(local, "dep.txt"),
+                      encoding="utf-8") as handle:
+                self.assertEqual(handle.read(), "remote")
+
+    def test_existing_repository_pushes_local_commit(self):
+        with tempfile.TemporaryDirectory() as root:
+            remote = os.path.join(root, "remote.git")
+            local = os.path.join(root, "local")
+            self._git(root, "init", "--bare", "-b", "main", remote)
+            self._git(root, "clone", remote, local)
+            self._configure(local)
+            with open(os.path.join(local, "dep.txt"), "w",
+                      encoding="utf-8") as handle:
+                handle.write("base")
+            self._git(local, "add", ".")
+            self._git(local, "commit", "-m", "base")
+            self._git(local, "push", "-u", "origin", "main")
+            with open(os.path.join(local, "dep.txt"), "w",
+                      encoding="utf-8") as handle:
+                handle.write("local")
+
+            result = dev_git_sync.sync_existing_repository(
+                local, remote)
+
+            self.assertTrue(result["success"])
+            self.assertEqual(result["status"], "local_newer")
+            remote_head = self._git(
+                remote, "show", "main:dep.txt").stdout.strip()
+            self.assertEqual(remote_head, "local")
 
     def test_repository_paths_are_isolated_by_local_path(self):
         first = dev_git_sync.repository_path(
@@ -16,6 +96,29 @@ class GitWorkspaceSyncTest(unittest.TestCase):
             r"D:\Code1\__depends")
         self.assertNotEqual(first, second)
         self.assertIn("GitRepos", first)
+
+    def test_dubious_ownership_is_detected(self):
+        self.assertTrue(dev_git_sync.needs_safe_directory(
+            "fatal: detected dubious ownership in repository"))
+        self.assertFalse(dev_git_sync.needs_safe_directory(
+            "fatal: not a git repository"))
+
+    def test_ssh_key_status_uses_current_user_directory(self):
+        with tempfile.TemporaryDirectory() as home:
+            ssh_dir = os.path.join(home, ".ssh")
+            os.makedirs(ssh_dir)
+            with open(os.path.join(ssh_dir, "id_ed25519"), "w",
+                      encoding="utf-8") as handle:
+                handle.write("private")
+            with open(os.path.join(ssh_dir, "known_hosts"), "w",
+                      encoding="utf-8") as handle:
+                handle.write("host key")
+
+            result = dev_git_sync.ssh_key_status(home)
+
+            self.assertTrue(result["available"])
+            self.assertTrue(result["known_hosts"])
+            self.assertEqual(result["keys"], ["id_ed25519"])
 
     def test_initial_commit_is_stored_on_portable_repository(self):
         with tempfile.TemporaryDirectory() as root:
@@ -144,6 +247,20 @@ class GitWorkspaceSyncTest(unittest.TestCase):
                 os.path.join(first_repo, "HEAD")))
             self.assertTrue(os.path.isfile(
                 os.path.join(second_repo, "HEAD")))
+
+    def _git(self, cwd, *args):
+        return subprocess.run(
+            [dev_git_sync.resolve_git_command(), *args],
+            cwd=cwd,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    def _configure(self, repository):
+        self._git(repository, "config", "user.name", "Tester")
+        self._git(
+            repository, "config", "user.email", "tester@example.invalid")
 
 
 if __name__ == "__main__":

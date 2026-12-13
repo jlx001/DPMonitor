@@ -6,6 +6,7 @@ import sys
 import keyring
 import keyring.errors
 
+import dev_mappings
 from portable_secrets import PortableSecretStore
 from router.usage_store import DEFAULT_PRICE_TABLE
 
@@ -15,7 +16,7 @@ SK_KEY_MASK = "********"
 AUTOSTART_KEY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 AUTOSTART_SHORTCUT = APP_NAME + ".lnk"
 CREATE_NO_WINDOW = 0x08000000
-CONFIG_VERSION = 8
+CONFIG_VERSION = 9
 
 DEFAULT_CONFIG = {
     "refresh_interval_minutes": 10,
@@ -152,6 +153,9 @@ class Settings:
                 )
         if data.get("_version", 0) < 3:
             data["price_table"] = DEFAULT_PRICE_TABLE
+        if "dev_mappings" not in data:
+            data["dev_mappings"] = (
+                dev_mappings.migrate_legacy_mappings(data))
         for key, value in DEFAULT_CONFIG.items():
             data.setdefault(key, value)
         data["_version"] = CONFIG_VERSION
@@ -163,8 +167,35 @@ class Settings:
             return json.load(f)
 
     def _write(self, data):
-        with open(self._path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
+        temporary = "{}.{}.tmp".format(self._path, os.getpid())
+        try:
+            with open(temporary, "w", encoding="utf-8", newline="\n") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temporary, self._path)
+        finally:
+            if os.path.exists(temporary):
+                try:
+                    os.remove(temporary)
+                except OSError:
+                    pass
+
+    def get_dev_mappings(self):
+        return [
+            dev_mappings.MappingSpec.from_dict(item).as_dict()
+            for item in (self.get("dev_mappings") or [])
+        ]
+
+    def set_dev_mappings(self, items):
+        normalized = [
+            dev_mappings.MappingSpec.from_dict(item).as_dict()
+            for item in (items or [])
+        ]
+        errors = dev_mappings.validate_mappings(normalized)
+        if errors:
+            raise ValueError(errors[0]["message"])
+        self.set("dev_mappings", normalized)
 
     # --- API Key ---
     def get_api_key(self):

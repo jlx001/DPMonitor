@@ -1,8 +1,10 @@
 """Process selection and guarded shutdown for development tooling."""
+import ctypes
 import os
 import subprocess
 import time
 from dataclasses import dataclass
+from ctypes import wintypes
 
 
 @dataclass(frozen=True)
@@ -45,6 +47,190 @@ def select_processes(processes, rules, protected_pids=None):
         if any(_matches(process, rule) for rule in rules):
             selected[process.pid] = process
     return list(selected.values())
+
+
+def _path_identity(path):
+    return os.path.normcase(os.path.normpath(str(path or "")))
+
+
+def _process_matches_path(process, path):
+    identity = _path_identity(path)
+    executable = _path_identity(process.executable_path)
+    command_line = _path_identity(process.command_line)
+    if executable and (
+            executable == identity
+            or executable.startswith(identity + os.sep)):
+        return True
+    return bool(identity and identity in command_line)
+
+
+def find_processes_using_path(path, processes):
+    return [
+        process for process in processes
+        if process.pid > 0 and _process_matches_path(process, path)
+    ]
+
+
+class _RmUniqueProcess(ctypes.Structure):
+    _fields_ = [
+        ("process_id", wintypes.DWORD),
+        ("process_start_time", wintypes.FILETIME),
+    ]
+
+
+class _RmProcessInfo(ctypes.Structure):
+    _fields_ = [
+        ("process", _RmUniqueProcess),
+        ("application_name", wintypes.WCHAR * 256),
+        ("service_name", wintypes.WCHAR * 64),
+        ("application_type", wintypes.DWORD),
+        ("application_status", wintypes.DWORD),
+        ("session_id", wintypes.DWORD),
+        ("restartable", wintypes.BOOL),
+    ]
+
+
+def _restart_manager_processes(path):
+    if os.name != "nt":
+        return []
+    try:
+        restart_manager = ctypes.WinDLL("rstrtmgr")
+        session = wintypes.DWORD()
+        session_key = ctypes.create_unicode_buffer(256)
+        start_result = restart_manager.RmStartSession(
+            ctypes.byref(session), 0, session_key)
+        if start_result != 0:
+            return []
+        try:
+            resources = (wintypes.LPCWSTR * 1)(str(path))
+            register_result = restart_manager.RmRegisterResources(
+                session,
+                1,
+                resources,
+                0,
+                None,
+                0,
+                None,
+            )
+            if register_result != 0:
+                return []
+            needed = wintypes.DWORD(0)
+            count = wintypes.DWORD(0)
+            reasons = wintypes.DWORD(0)
+            list_result = restart_manager.RmGetList(
+                session,
+                ctypes.byref(needed),
+                ctypes.byref(count),
+                None,
+                ctypes.byref(reasons),
+            )
+            if needed.value == 0:
+                return []
+            entries = (_RmProcessInfo * needed.value)()
+            count = wintypes.DWORD(needed.value)
+            list_result = restart_manager.RmGetList(
+                session,
+                ctypes.byref(needed),
+                ctypes.byref(count),
+                entries,
+                ctypes.byref(reasons),
+            )
+            if list_result != 0:
+                return []
+            return [
+                (
+                    int(entries[index].process.process_id),
+                    str(entries[index].application_name or ""),
+                )
+                for index in range(count.value)
+            ]
+        finally:
+            restart_manager.RmEndSession(session)
+    except (AttributeError, OSError, TypeError, ValueError):
+        return []
+
+
+def find_path_processes(path, processes):
+    found = {
+        process.pid: process
+        for process in find_processes_using_path(path, processes)
+    }
+    for pid, application_name in _restart_manager_processes(path):
+        if pid not in found:
+            found[pid] = ProcessInfo(
+                pid, 0, application_name, "", "")
+    return list(found.values())
+
+
+def _process_details(process):
+    return {
+        "name": process.name,
+        "pid": process.pid,
+        "path": process.executable_path,
+        "command_line": process.command_line,
+    }
+
+
+def close_processes_by_pid(
+        processes,
+        request_close=None,
+        terminate=None,
+        sleep=None,
+        list_processes=None,
+        clock=None,
+        timeout_seconds=3):
+    request_close = request_close or request_window_close
+    terminate = terminate or terminate_process
+    sleep = sleep or time.sleep
+    list_processes = list_processes or list_windows_processes
+    clock = clock or time.monotonic
+    pids = {process.pid for process in processes}
+    for process in processes:
+        try:
+            delivered = request_close(process.pid)
+            if delivered == 0:
+                terminate(process.pid)
+        except Exception:
+            try:
+                terminate(process.pid)
+            except Exception:
+                pass
+    deadline = clock() + max(float(timeout_seconds), 0.0)
+    while clock() < deadline:
+        remaining = {process.pid for process in list_processes()}
+        if not pids.intersection(remaining):
+            return
+        sleep(0.05)
+
+
+def release_known_path_processes(
+        path,
+        known_processes=None,
+        list_processes=None,
+        close_processes=None):
+    list_processes = list_processes or list_windows_processes
+    close_processes = close_processes or close_processes_by_pid
+    candidates = find_path_processes(path, list_processes())
+    known_pids = {
+        process.pid for process in (known_processes or [])
+    }
+    releasable = [
+        process for process in candidates
+        if process.pid in known_pids and process.pid != os.getpid()
+    ]
+    if releasable:
+        close_processes(releasable)
+        candidates = find_path_processes(path, list_processes())
+    blocking = [
+        _process_details(process)
+        for process in candidates
+        if process.pid != os.getpid()
+    ]
+    return {
+        "released": not blocking,
+        "closed": [_process_details(process) for process in releasable],
+        "blocking": blocking,
+    }
 
 
 def codex_process_rules(local_app_data=None):

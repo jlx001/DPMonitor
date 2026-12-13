@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 import dev_environment
+import dev_mappings
 from portable_secrets import PortableSecretsError
 from process_control import ProcessInfo
 
@@ -124,98 +125,92 @@ class StartupSettingsTest(unittest.TestCase):
 
 class DevLinkPreparationTest(unittest.TestCase):
 
-    def test_prepare_links_repairs_missing_and_wrong_junctions(self):
-        codex = dev_environment.PathSpec(
-            "codex_home",
-            r"C:\Users\Test\.codex",
-            r"E:\PortableDev\CodexHome",
-            r"E:\PortableDev",
-        )
-        work = dev_environment.PathSpec(
-            "work",
-            r"D:\Work",
-            r"E:\PortableDev\Work",
-            r"E:\PortableDev",
-        )
+    def test_prepare_links_mounts_all_enabled_mappings(self):
+        codex = dev_mappings.MappingSpec.from_dict({
+            "id": "codex-home",
+            "name": "Codex",
+            "source": r"C:\Users\Test\.codex",
+            "target": r"E:\PortableDev\CodexHome",
+            "strategy": "junction",
+            "mount_mode": "switch",
+            "enabled": True,
+        })
+        work = dev_mappings.MappingSpec.from_dict({
+            "id": "work",
+            "name": "Work",
+            "source": r"D:\Work",
+            "target": r"E:\PortableDev\Work",
+            "strategy": "junction",
+            "mount_mode": "switch",
+            "enabled": True,
+        })
         bridge = main.Bridge()
-        validation_results = [
-            {
-                "ok": False,
-                "path_required": [],
-                "actions_required": [
-                    {"field": "codex_home", "status": "link_missing"},
-                    {"field": "work", "status": "link_wrong_target"},
-                ],
-            },
-            {
-                "ok": True,
-                "path_required": [],
-                "actions_required": [],
-            },
-        ]
         with mock.patch.object(
                     main,
-                    "_dev_path_specs",
+                    "_dev_junction_mappings",
                     return_value=[codex, work],
                 ), \
                 mock.patch.object(
                     bridge,
                     "validate_dev_paths",
-                    side_effect=validation_results,
+                    return_value={
+                        "ok": True,
+                        "path_required": [],
+                        "actions_required": [],
+                    },
                 ), \
-                mock.patch("os.path.islink", return_value=True), \
-                mock.patch("os.rmdir") as remove_link, \
                 mock.patch.object(
                     main.dev_environment,
-                    "create_junction",
-                ) as create_link, \
-                mock.patch.object(
-                    main.dev_environment,
-                    "validate_junction",
-                    return_value=True,
-                ):
+                    "mount_mapping",
+                    side_effect=lambda mapping, **_kwargs: {
+                        "ok": True,
+                        "status": "mounted",
+                        "source": mapping.source,
+                    },
+                ) as mount_mapping:
             result = bridge._prepare_dev_links()
 
         self.assertTrue(result["success"])
-        self.assertEqual(remove_link.call_count, 1)
-        self.assertEqual(create_link.call_count, 2)
-        self.assertEqual(result["repaired"], ["codex_home", "work"])
-
-    def test_prepare_links_requires_confirmation_for_real_directory(self):
-        codex = dev_environment.PathSpec(
-            "codex_home",
-            r"C:\Users\Test\.codex",
-            r"E:\PortableDev\CodexHome",
-            r"E:\PortableDev",
+        self.assertEqual(mount_mapping.call_count, 2)
+        self.assertEqual(
+            [item["id"] for item in result["mounted"]],
+            ["codex-home", "work"],
         )
+
+    def test_prepare_links_reports_blocking_process(self):
+        codex = dev_mappings.MappingSpec.from_dict({
+            "id": "codex-home",
+            "name": "Codex",
+            "source": r"C:\Users\Test\.codex",
+            "target": r"E:\PortableDev\CodexHome",
+            "strategy": "junction",
+            "mount_mode": "switch",
+            "enabled": True,
+        })
         bridge = main.Bridge()
-        validation = {
-            "ok": False,
-            "path_required": [],
-            "actions_required": [{
-                "field": "codex_home",
-                "status": "source_is_real_dir",
-            }],
-        }
         with mock.patch.object(
                     main,
-                    "_dev_path_specs",
+                    "_dev_junction_mappings",
                     return_value=[codex],
                 ), \
                 mock.patch.object(
-                    bridge,
-                    "validate_dev_paths",
-                    return_value=validation,
-                ), \
-                mock.patch.object(
                     main.dev_environment,
-                    "create_junction",
-                ) as create_link:
+                    "mount_mapping",
+                    return_value={
+                        "ok": False,
+                        "status": "blocked",
+                        "error": "仍有进程占用本地目录",
+                        "blocking": [{
+                            "name": "other.exe",
+                            "pid": 10,
+                        }],
+                    },
+                ):
             result = bridge._prepare_dev_links()
 
         self.assertFalse(result["success"])
-        self.assertEqual(result["status"], "setup_required")
-        create_link.assert_not_called()
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["blocking"][0]["pid"], 10)
 
 
 class DevOperationFlowTest(unittest.TestCase):
@@ -455,7 +450,7 @@ class DevOperationFlowTest(unittest.TestCase):
                 result = bridge._prepare_vscode_workspace_configs(
                     [workspace_file])
 
-            self.assertTrue(result["success"])
+            self.assertTrue(result["success"], result)
             self.assertEqual(synced[0], (
                 "VSCode",
                 [
@@ -667,7 +662,12 @@ class DevOperationFlowTest(unittest.TestCase):
                     main.dev_git_sync,
                     "sync_for_stop",
                     return_value=sync_result,
-                ) as sync_for_stop:
+                ) as sync_for_stop, \
+                mock.patch.object(
+                    main.Bridge,
+                    "_sync_dependency_mappings",
+                    return_value=sync_result,
+                ) as sync_dependencies:
             result = main.Bridge()._close_vscode_and_commit(
                 [r"D:\Code\demo\.vscode"])
 
@@ -678,7 +678,8 @@ class DevOperationFlowTest(unittest.TestCase):
         )
         close_processes.assert_called_once()
         unmount_all.assert_called_once_with()
-        self.assertEqual(sync_for_stop.call_count, 2)
+        self.assertEqual(sync_for_stop.call_count, 1)
+        sync_dependencies.assert_called_once_with("stop")
 
 
 class CodexLaunchTest(unittest.TestCase):

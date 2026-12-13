@@ -2,6 +2,7 @@ import os
 import unittest
 from unittest import mock
 
+import process_control
 from process_control import (
     ProcessInfo,
     ProcessRule,
@@ -23,6 +24,52 @@ def process(pid, name, path, command_line="", parent_pid=1):
 
 
 class ProcessSelectionTest(unittest.TestCase):
+
+    def test_finds_process_with_executable_inside_mapped_path(self):
+        entries = [
+            process(10, "mapapp.exe", r"D:\data\MapApp.exe"),
+            process(11, "other.exe", r"C:\Apps\other.exe"),
+        ]
+
+        matches = process_control.find_processes_using_path(
+            r"D:\data", entries)
+
+        self.assertEqual([item.pid for item in matches], [10])
+
+    def test_finds_process_with_mapped_path_in_command_line(self):
+        entries = [
+            process(
+                12,
+                "code.exe",
+                r"D:\tools\Code.exe",
+                r'Code.exe "D:\data\project.code-workspace"',
+            ),
+        ]
+
+        matches = process_control.find_processes_using_path(
+            r"D:\data", entries)
+
+        self.assertEqual([item.pid for item in matches], [12])
+
+    def test_unknown_process_is_not_force_closed(self):
+        other = process(
+            11,
+            "other.exe",
+            r"C:\Apps\other.exe",
+            r'other.exe "D:\data\file.db"',
+        )
+        close_processes = mock.Mock()
+
+        result = process_control.release_known_path_processes(
+            r"D:\data",
+            known_processes=[],
+            list_processes=lambda: [other],
+            close_processes=close_processes,
+        )
+
+        self.assertFalse(result["released"])
+        close_processes.assert_not_called()
+        self.assertEqual(result["blocking"][0]["name"], "other.exe")
 
     def test_process_list_retries_during_com_startup(self):
         calls = []

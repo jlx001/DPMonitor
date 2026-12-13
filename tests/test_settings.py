@@ -188,6 +188,55 @@ class ConfigMigrationTest(unittest.TestCase):
         stored = self._read_config()
         self.assertEqual(stored["dev_vscode_workspaces"], [workspace])
 
+    def test_migration_builds_unified_mappings(self):
+        self._write_config({
+            "_version": 8,
+            "dev_portable_root": r"E:\PortableDev",
+            "dev_codex_home_target": r"E:\PortableDev\CodexHome",
+            "dev_work_target": r"E:\PortableDev\Work",
+            "dev_dependency_roots": [r"D:\Code\__depends"],
+        })
+
+        settings_mod.Settings()
+        stored = self._read_config()
+        identifiers = {
+            item["id"] for item in stored["dev_mappings"]}
+
+        self.assertEqual(stored["_version"], 9)
+        self.assertIn("codex-home", identifiers)
+        self.assertIn("work", identifiers)
+        self.assertIn("test-data", identifiers)
+        self.assertIn("vscode-project-config", identifiers)
+        self.assertTrue(any(
+            item_id.startswith("dependency-")
+            for item_id in identifiers
+        ))
+
+    def test_atomic_write_failure_preserves_existing_config(self):
+        original = {
+            "_version": 9,
+            "dev_mappings": [],
+            "theme": "glass",
+        }
+        self._write_config(original)
+
+        with mock.patch.object(
+                settings_mod.os,
+                "replace",
+                side_effect=OSError("replace failed")):
+            with self.assertRaises(OSError):
+                settings_mod.Settings().set("theme", "dark")
+
+        self.assertEqual(self._read_config()["theme"], "glass")
+
+    def test_new_config_contains_default_mappings(self):
+        settings_mod.Settings()
+        stored = self._read_config()
+
+        self.assertGreaterEqual(len(stored["dev_mappings"]), 4)
+        self.assertIn("codex-home", {
+            item["id"] for item in stored["dev_mappings"]})
+
 
 class AutoStartTest(unittest.TestCase):
 

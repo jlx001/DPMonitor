@@ -334,14 +334,27 @@
     </div>
 
     <div class="card">
-      <div class="card-header">开发环境</div>
+      <div class="card-header">路径映射</div>
       <div class="form-group">
         <label>便携开发盘目录</label>
         <div class="api-key-row">
           <input type="text" id="devPortableRoot" autocomplete="off">
           <button class="btn btn-secondary btn-sm" id="btnChooseDevRoot">选择</button>
         </div>
-        <div class="sk-hint">目录下将存放 CodexHome 和 Work，并校验卷标识与写入权限。</div>
+        <div class="sk-hint">开工时挂载到 E 盘，收工后恢复本地原目录内容。</div>
+      </div>
+      <div class="dev-mapping-toolbar">
+        <span id="devMappingSummary" class="sk-hint">尚未检测</span>
+        <div class="btn-row">
+          <button class="btn btn-secondary btn-sm" id="btnAddDevMapping">添加映射</button>
+          <button class="btn btn-secondary btn-sm" id="btnDevValidate">检查全部</button>
+        </div>
+      </div>
+      <div id="devMappingList" class="dev-mapping-list"></div>
+      <div id="devPathStatus" class="sk-hint">尚未检测</div>
+      <div class="btn-row" style="margin-top:8px;">
+        <button class="btn btn-primary" id="btnDevStart">一键开工</button>
+        <button class="btn btn-secondary" id="btnDevStop">安全收工</button>
       </div>
       <div class="form-group">
         <label>VS Code 工作区（支持多开）</label>
@@ -355,28 +368,6 @@
           </button>
         </div>
         <div class="sk-hint">开工时先关闭旧 VS Code，再按列表逐项打开。</div>
-      </div>
-      <div class="form-group">
-        <label>依赖目录（独立 Git 配置）</label>
-        <div id="devDependencyList" class="dev-workspace-list"></div>
-        <div class="btn-row" style="margin-top:6px;">
-          <button class="btn btn-secondary btn-sm" id="btnAddDevDependency">
-            添加依赖目录
-          </button>
-        </div>
-        <div class="sk-hint">
-          开工时从 E 盘 Git 仓库恢复，收工时提交新增和修改；删除不会传播。
-        </div>
-      </div>
-      <div id="devPathStatus" class="sk-hint">尚未检测</div>
-      <div class="btn-row" style="margin-top:8px;">
-        <button class="btn btn-secondary btn-sm" id="btnDevValidate">检测路径</button>
-        <button class="btn btn-primary" id="btnDevStart">一键开工</button>
-        <button class="btn btn-secondary" id="btnDevStop">安全收工</button>
-      </div>
-      <div class="btn-row" style="margin-top:8px;">
-        <button class="btn btn-danger btn-sm" id="btnDevMigrate">首次迁移</button>
-        <button class="btn btn-secondary btn-sm" id="btnDevRepair">修复链接</button>
       </div>
       <div id="devOperationStatus" class="sk-hint"></div>
     </div>
@@ -590,6 +581,48 @@
     <div class="confirm-actions">
       <button id="appConfirmCancel" class="btn btn-secondary">取消</button>
       <button id="appConfirmOk" class="btn btn-primary">确认</button>
+    </div>
+  </div>
+</div>
+
+<div id="devMappingOverlay" class="confirm-overlay" hidden>
+  <div class="confirm-dialog dev-mapping-dialog" role="dialog"
+       aria-modal="true" aria-labelledby="devMappingTitle">
+    <div id="devMappingTitle" class="confirm-title">路径映射</div>
+    <div class="form-group">
+      <label>名称</label>
+      <input type="text" id="devMappingName" autocomplete="off">
+    </div>
+    <div class="form-group">
+      <label>映射策略</label>
+      <select id="devMappingStrategy">
+        <option value="junction">链接：开工挂载，收工恢复</option>
+        <option value="git_sync">Git 同步</option>
+      </select>
+    </div>
+    <div class="form-group">
+      <label>本地目录</label>
+      <div class="api-key-row">
+        <input type="text" id="devMappingSource" autocomplete="off">
+        <button class="btn btn-secondary btn-sm"
+                id="btnChooseDevMappingSource">选择</button>
+      </div>
+    </div>
+    <div class="form-group">
+      <label>E 盘目录</label>
+      <div class="api-key-row">
+        <input type="text" id="devMappingTarget" autocomplete="off">
+        <button class="btn btn-secondary btn-sm"
+                id="btnChooseDevMappingTarget">选择</button>
+      </div>
+    </div>
+    <label class="dev-mapping-enabled">
+      <input type="checkbox" id="devMappingEnabled" checked>
+      启用此映射
+    </label>
+    <div class="confirm-actions">
+      <button class="btn btn-secondary" id="devMappingCancel">取消</button>
+      <button class="btn btn-primary" id="devMappingSave">保存</button>
     </div>
   </div>
 </div>

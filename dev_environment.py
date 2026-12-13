@@ -8,6 +8,8 @@ import tempfile
 from dataclasses import dataclass
 from enum import Enum
 
+import dev_mappings
+
 
 class PathState(str, Enum):
     TARGET_VALID = "target_valid"
@@ -60,6 +62,28 @@ class PathResult:
             "status": self.status.value,
             "message": self.message,
             "path_required": self.path_required,
+            "actual_link_target": self.actual_link_target,
+        }
+
+
+@dataclass(frozen=True)
+class MappingState:
+    status: str
+    message: str
+    source_exists: bool
+    source_is_link: bool
+    baseline_exists: bool
+    target_exists: bool
+    actual_link_target: str = ""
+
+    def as_dict(self):
+        return {
+            "status": self.status,
+            "message": self.message,
+            "source_exists": self.source_exists,
+            "source_is_link": self.source_is_link,
+            "baseline_exists": self.baseline_exists,
+            "target_exists": self.target_exists,
             "actual_link_target": self.actual_link_target,
         }
 
@@ -351,6 +375,305 @@ def validate_junction(source, target):
     except OSError:
         return False
     return _same_path(actual, target)
+
+
+def _set_hidden(path):
+    if os.name != "nt":
+        return
+    try:
+        attributes = ctypes.windll.kernel32.GetFileAttributesW(path)
+        if attributes != -1:
+            ctypes.windll.kernel32.SetFileAttributesW(
+                path, attributes | 0x2)
+    except (AttributeError, OSError):
+        pass
+
+
+def classify_mapping(mapping, probe=None):
+    probe = probe or WindowsPathProbe()
+    source = mapping.source
+    target = mapping.target
+    baseline = dev_mappings.baseline_path(source)
+    source_exists = probe.exists(source)
+    source_is_link = source_exists and probe.is_link(source)
+    baseline_exists = probe.exists(baseline)
+    target_exists = probe.is_dir(target)
+    actual_target = (
+        probe.link_target(source) if source_is_link else "")
+    if source_is_link:
+        if _same_path(actual_target, target):
+            return MappingState(
+                "mounted" if baseline_exists else "mounted_no_baseline",
+                "目录已挂载。" if baseline_exists else "目录已挂载，无本地基线。",
+                source_exists,
+                True,
+                baseline_exists,
+                target_exists,
+                actual_target,
+            )
+        return MappingState(
+            "wrong_target",
+            "本地目录已链接到其他目标，需要确认后修复。",
+            source_exists,
+            True,
+            baseline_exists,
+            target_exists,
+            actual_target,
+        )
+    if source_exists and baseline_exists:
+        return MappingState(
+            "conflict",
+            "原目录和隐藏基线同时存在，停止自动操作。",
+            True,
+            False,
+            True,
+            target_exists,
+        )
+    if source_exists:
+        return MappingState(
+            "unmounted",
+            "本地原目录存在，可以开工挂载。",
+            True,
+            False,
+            baseline_exists,
+            target_exists,
+        )
+    if baseline_exists:
+        return MappingState(
+            "recoverable",
+            "原目录缺失但隐藏基线存在，可以恢复或重新挂载。",
+            False,
+            False,
+            True,
+            target_exists,
+        )
+    return MappingState(
+        "missing_source",
+        "本地原目录不存在，可以创建无基线映射。",
+        False,
+        False,
+        False,
+        target_exists,
+    )
+
+
+def _empty_directory(path):
+    return os.path.isdir(path) and not os.listdir(path)
+
+
+def _ensure_target_from_source(source, target):
+    if os.path.isdir(target) and os.listdir(target):
+        return False
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    if os.path.isdir(target):
+        shutil.copytree(source, target, dirs_exist_ok=True, symlinks=True)
+    else:
+        shutil.copytree(source, target, symlinks=True)
+    return True
+
+
+def mount_mapping(mapping, create_link=None, validate_link=None,
+                  release_processes=None):
+    if mapping.strategy != dev_mappings.STRATEGY_JUNCTION:
+        return {
+            "ok": False,
+            "status": "wrong_strategy",
+            "error": "该映射不是 Junction 策略",
+        }
+    create_link = create_link or create_junction
+    validate_link = validate_link or validate_junction
+    source = mapping.source
+    target = mapping.target
+    baseline = dev_mappings.baseline_path(source)
+    if _is_link(source):
+        if validate_link(source, target):
+            return {
+                "ok": True,
+                "status": (
+                    "mounted" if os.path.exists(baseline)
+                    else "mounted_no_baseline"),
+                "source": source,
+                "target": target,
+                "baseline": baseline,
+            }
+        return {
+            "ok": False,
+            "status": "wrong_target",
+            "error": "本地目录已链接到其他目标",
+        }
+    if os.path.isdir(source) and os.path.exists(baseline):
+        return {
+            "ok": False,
+            "status": "conflict",
+            "error": "原目录和隐藏基线同时存在",
+        }
+    if os.path.exists(baseline):
+        os.makedirs(os.path.dirname(source), exist_ok=True)
+        try:
+            create_link(source, target)
+        except OSError as exc:
+            return {
+                "ok": False,
+                "status": "failed",
+                "error": "创建目录联接失败：{}".format(exc),
+            }
+        return {
+            "ok": True,
+            "status": "mounted",
+            "source": source,
+            "target": target,
+            "baseline": baseline,
+        }
+
+    if os.path.isdir(source):
+        if release_processes is not None:
+            release = release_processes(source)
+            if not release.get("released"):
+                return {
+                    "ok": False,
+                    "status": "blocked",
+                    "error": "仍有进程占用本地目录",
+                    "blocking": release.get("blocking") or [],
+                }
+        try:
+            if not os.path.isdir(target) or _empty_directory(target):
+                _ensure_target_from_source(source, target)
+            os.rename(source, baseline)
+            _set_hidden(baseline)
+        except OSError as exc:
+            return {
+                "ok": False,
+                "status": "failed",
+                "error": "重命名本地目录失败：{}".format(exc),
+            }
+    else:
+        if not os.path.isdir(target):
+            return {
+                "ok": False,
+                "status": "target_missing",
+                "error": "E 盘目标目录不存在",
+            }
+
+    try:
+        create_link(source, target)
+        if not validate_link(source, target):
+            raise OSError("目录联接验证失败")
+    except OSError as exc:
+        if _is_link(source):
+            try:
+                os.rmdir(source)
+            except OSError:
+                pass
+        if os.path.isdir(baseline) and not os.path.exists(source):
+            try:
+                os.rename(baseline, source)
+            except OSError:
+                pass
+        return {
+            "ok": False,
+            "status": "failed",
+            "error": str(exc),
+        }
+    return {
+        "ok": True,
+        "status": (
+            "mounted" if os.path.exists(baseline)
+            else "mounted_no_baseline"),
+        "source": source,
+        "target": target,
+        "baseline": baseline,
+    }
+
+
+def unmount_mapping(mapping, is_link=None, link_target=None,
+                    remove_link=None, release_processes=None):
+    if mapping.strategy != dev_mappings.STRATEGY_JUNCTION:
+        return {
+            "ok": False,
+            "status": "wrong_strategy",
+            "error": "该映射不是 Junction 策略",
+        }
+    is_link = is_link or _is_link
+    link_target = link_target or (
+        lambda path: os.readlink(path) if is_link(path) else "")
+    remove_link = remove_link or os.rmdir
+    source = mapping.source
+    target = mapping.target
+    baseline = dev_mappings.baseline_path(source)
+    if not is_link(source):
+        if os.path.isdir(source) and os.path.exists(baseline):
+            return {
+                "ok": False,
+                "status": "conflict",
+                "error": "原目录和隐藏基线同时存在",
+            }
+        if os.path.isdir(source):
+            return {
+                "ok": True,
+                "status": "already_unmounted",
+                "source": source,
+            }
+        if os.path.exists(baseline):
+            try:
+                os.rename(baseline, source)
+            except OSError as exc:
+                return {
+                    "ok": False,
+                    "status": "failed",
+                    "error": str(exc),
+                }
+            return {
+                "ok": True,
+                "status": "restored",
+                "source": source,
+            }
+        return {
+            "ok": True,
+            "status": "already_unmounted",
+            "source": source,
+        }
+    if not _same_path(link_target(source), target):
+        return {
+            "ok": False,
+            "status": "wrong_target",
+            "error": "目录链接指向其他目标",
+        }
+    if not os.path.exists(baseline):
+        return {
+            "ok": True,
+            "status": "retained_no_baseline",
+            "source": source,
+            "remove_link": remove_link,
+        }
+    if release_processes is not None:
+        release = release_processes(source)
+        if not release.get("released"):
+            return {
+                "ok": False,
+                "status": "blocked",
+                "error": "仍有进程占用本地目录",
+                "blocking": release.get("blocking") or [],
+            }
+    try:
+        remove_link(source)
+        os.rename(baseline, source)
+    except OSError as exc:
+        try:
+            if not os.path.exists(source):
+                create_junction(source, target)
+        except OSError:
+            pass
+        return {
+            "ok": False,
+            "status": "failed",
+            "error": "恢复本地目录失败：{}".format(exc),
+        }
+    return {
+        "ok": True,
+        "status": "restored",
+        "source": source,
+        "target": target,
+    }
 
 
 def migrate_directory(source, target, backup,

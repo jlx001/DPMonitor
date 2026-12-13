@@ -1169,7 +1169,9 @@ function saveManualNextSk() {
 
 // ===== Development environment =====
 var devWorkspacePaths = [];
-var devDependencyRoots = [];
+var devMappings = [];
+var devMappingStatuses = {};
+var devMappingEditingId = null;
 
 function renderDevWorkspaces() {
   var box = document.getElementById('devWorkspaceList');
@@ -1204,6 +1206,7 @@ function renderDevWorkspaces() {
     row.appendChild(remove);
     box.appendChild(row);
   });
+  renderDevMappings();
 }
 
 function saveDevWorkspaces() {
@@ -1244,77 +1247,199 @@ function addDevWorkspaces(kind) {
   });
 }
 
-function renderDevDependencies() {
-  var box = document.getElementById('devDependencyList');
+function mappingStatusLabel(item) {
+  var state = devMappingStatuses[item.id] || {};
+  var status = state.status || 'unknown';
+  var labels = {
+    mounted: ['已挂载', 'success'],
+    mounted_no_baseline: ['已挂载 / 无基线', 'info'],
+    unmounted: ['未挂载', 'success'],
+    recoverable: ['可恢复', 'info'],
+    missing_source: ['无本地目录', 'info'],
+    conflict: ['状态冲突', 'error'],
+    wrong_target: ['链接目标错误', 'error'],
+    wrong_volume: ['盘符错误', 'error'],
+    configured: ['已配置', 'success'],
+    source_missing: ['本地目录缺失', 'error'],
+    git_permission: ['Git 权限异常', 'error'],
+    unknown: ['待检查', 'info']
+  };
+  return labels[status] || [status, 'info'];
+}
+
+function renderDevMappings() {
+  var box = document.getElementById('devMappingList');
   if (!box) return;
   box.innerHTML = '';
-  if (!devDependencyRoots.length) {
+  if (!devMappings.length) {
     var empty = document.createElement('div');
     empty.className = 'dev-workspace-empty';
-    empty.textContent = '尚未配置依赖目录';
+    empty.textContent = '尚未配置路径映射';
     box.appendChild(empty);
     return;
   }
-  devDependencyRoots.forEach(function(path){
+  devMappings.forEach(function(item){
     var row = document.createElement('div');
-    row.className = 'dev-workspace-item';
-    var label = document.createElement('span');
-    label.className = 'dev-workspace-path';
-    label.textContent = path;
-    label.title = path;
+    row.className = 'dev-mapping-item';
+    var status = mappingStatusLabel(item);
+    var head = document.createElement('div');
+    head.className = 'dev-mapping-head';
+    var badge = document.createElement('span');
+    badge.className = 'status-badge ' + status[1];
+    badge.textContent = status[0];
+    var name = document.createElement('strong');
+    name.textContent = item.name;
+    var strategy = document.createElement('span');
+    strategy.className = 'dev-mapping-strategy';
+    strategy.textContent = item.strategy === 'git_sync' ? 'Git 同步' : '链接';
+    var actions = document.createElement('span');
+    actions.className = 'dev-mapping-actions';
+    var edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'btn btn-secondary btn-sm';
+    edit.textContent = '编辑';
+    edit.addEventListener('click', function(){ openDevMappingEditor(item.id); });
     var remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'dev-workspace-remove';
     remove.textContent = '移除';
-    remove.addEventListener('click', function(){
-      devDependencyRoots = devDependencyRoots.filter(
-        function(value){ return value !== path; }
-      );
-      renderDevDependencies();
-      saveDevDependencies();
-    });
-    row.appendChild(label);
-    row.appendChild(remove);
+    remove.addEventListener('click', function(){ removeDevMapping(item.id); });
+    actions.appendChild(edit);
+    actions.appendChild(remove);
+    head.appendChild(badge);
+    head.appendChild(name);
+    head.appendChild(strategy);
+    head.appendChild(actions);
+    var paths = document.createElement('div');
+    paths.className = 'dev-mapping-paths';
+    var state = devMappingStatuses[item.id] || {};
+    var sourceText = item.source_mode === 'vscode_workspaces'
+      ? '自动读取 VS Code 工作区中的 .vscode'
+      : (state.source || item.source || '');
+    paths.textContent = sourceText + '  ↔  ' +
+      (state.target || item.target || '');
+    row.appendChild(head);
+    row.appendChild(paths);
+    if (item.source_mode === 'vscode_workspaces') {
+      var detail = document.createElement('div');
+      detail.className = 'dev-mapping-detail';
+      detail.textContent = devWorkspacePaths.length
+        ? '已记录 ' + devWorkspacePaths.length + ' 个工作区'
+        : '尚未记录工作区';
+      row.appendChild(detail);
+    }
     box.appendChild(row);
   });
 }
 
-function saveDevDependencies() {
+function saveDevMappings(nextMappings) {
   api.save_settings(JSON.stringify({
-    dev_dependency_roots: devDependencyRoots.slice()
+    dev_mappings: nextMappings
   })).then(function(result){
     if (result && result.success === false) {
-      showSkStatus(result.error||'保存依赖目录失败','error');
+      showSkStatus(result.error||'保存路径映射失败','error');
       return;
     }
-    showSkStatus('依赖目录配置已保存','success');
+    devMappings = nextMappings.slice();
+    renderDevMappings();
+    showSkStatus('路径映射已保存','success');
+    validateDevEnvironment();
   }).catch(function(){
-    showSkStatus('保存依赖目录失败','error');
+    showSkStatus('保存路径映射失败','error');
   });
 }
 
-function addDevDependency() {
-  api.choose_dev_workspaces('folder').then(function(result){
-    if (result && result.error) {
-      showSkStatus(result.error,'error');
-      return;
+function openDevMappingEditor(mappingId) {
+  var item = null;
+  for (var i=0;i<devMappings.length;i++) {
+    if (devMappings[i].id === mappingId) {
+      item = devMappings[i];
+      break;
     }
-    var selected = (result&&result.paths)||[];
-    var existing = {};
-    devDependencyRoots.forEach(function(path){
-      existing[path.toLowerCase()] = true;
-    });
-    selected.forEach(function(path){
-      if (!existing[path.toLowerCase()]) {
-        devDependencyRoots.push(path);
-        existing[path.toLowerCase()] = true;
-      }
-    });
-    renderDevDependencies();
-    if (selected.length) saveDevDependencies();
+  }
+  if (!item) {
+    var uid = 'mapping-' + Date.now().toString(36);
+    item = {
+      id: uid,
+      name: '',
+      source: '',
+      target: '',
+      strategy: 'junction',
+      mount_mode: 'switch',
+      enabled: true
+    };
+  }
+  devMappingEditingId = item.id;
+  document.getElementById('devMappingTitle').textContent =
+    mappingId ? '编辑路径映射' : '添加路径映射';
+  document.getElementById('devMappingName').value = item.name || '';
+  document.getElementById('devMappingStrategy').value =
+    item.strategy || 'junction';
+  document.getElementById('devMappingSource').value =
+    item.source_mode === 'vscode_workspaces' ? '' : (item.source || '');
+  document.getElementById('devMappingSource').disabled =
+    item.source_mode === 'vscode_workspaces';
+  document.getElementById('devMappingTarget').value = item.target || '';
+  document.getElementById('devMappingEnabled').checked =
+    item.enabled !== false;
+  document.getElementById('devMappingOverlay').hidden = false;
+}
+
+function closeDevMappingEditor() {
+  document.getElementById('devMappingOverlay').hidden = true;
+  devMappingEditingId = null;
+}
+
+function chooseDevMappingPath(targetId) {
+  api.choose_dev_workspaces('folder').then(function(result){
+    var path = ((result&&result.paths)||[])[0];
+    if (path) document.getElementById(targetId).value = path;
   }).catch(function(){
-    showSkStatus('选择依赖目录失败','error');
+    showSkStatus('选择目录失败','error');
   });
+}
+
+function saveDevMappingEditor() {
+  var mappingId = devMappingEditingId;
+  if (!mappingId) return;
+  var existing = null;
+  for (var i=0;i<devMappings.length;i++) {
+    if (devMappings[i].id === mappingId) existing = devMappings[i];
+  }
+  var sourceMode = existing && existing.source_mode;
+  var item = {
+    id: mappingId,
+    name: document.getElementById('devMappingName').value.trim(),
+    target: document.getElementById('devMappingTarget').value.trim(),
+    strategy: document.getElementById('devMappingStrategy').value,
+    enabled: document.getElementById('devMappingEnabled').checked
+  };
+  if (sourceMode === 'vscode_workspaces') {
+    item.source_mode = sourceMode;
+  } else {
+    item.source = document.getElementById('devMappingSource').value.trim();
+  }
+  if (item.strategy === 'junction') item.mount_mode = 'switch';
+  var next = [];
+  var replaced = false;
+  devMappings.forEach(function(current){
+    if (current.id === mappingId) {
+      next.push(item);
+      replaced = true;
+    } else {
+      next.push(current);
+    }
+  });
+  if (!replaced) next.push(item);
+  closeDevMappingEditor();
+  saveDevMappings(next);
+}
+
+function removeDevMapping(mappingId) {
+  var next = devMappings.filter(function(item){
+    return item.id !== mappingId;
+  });
+  saveDevMappings(next);
 }
 
 function renderDevValidation(result) {
@@ -1324,17 +1449,33 @@ function renderDevValidation(result) {
     box.textContent = '路径检测失败';
     return;
   }
-  var h = '';
-  for (var i=0;i<result.checks.length;i++) {
-    var item = result.checks[i];
-    var cls = item.status === 'link_valid' ? 'success' :
-      (item.path_required || item.status === 'link_wrong_target'
-        ? 'error' : 'info');
-    h += '<div><span class="status-badge '+cls+'">'+
-      (item.field === 'codex_home' ? 'CodexHome' : 'Work')+
-      '</span> '+esc(item.message||item.status)+'</div>';
+  devMappingStatuses = {};
+  var pending = 0;
+  result.checks.forEach(function(item){
+    devMappingStatuses[item.id] = item;
+    if (item.path_required ||
+        item.status === 'conflict' ||
+        item.status === 'wrong_target' ||
+        item.status === 'wrong_volume' ||
+        item.status === 'source_missing' ||
+        item.status === 'git_permission') {
+      pending += 1;
+    }
+  });
+  renderDevMappings();
+  var summary = document.getElementById('devMappingSummary');
+  if (summary) {
+    summary.textContent = result.checks.length + ' 项映射 · ' +
+      (result.ok ? '全部正常' : pending + ' 项需要处理');
   }
-  box.innerHTML = h;
+  box.innerHTML = result.ok
+    ? '<span class="status-badge success">正常</span> 映射检查通过'
+    : '<span class="status-badge error">待处理</span> 请检查标记异常的映射';
+  var ssh = result.settings && result.settings.ssh_keys;
+  if (ssh && !ssh.available) {
+    box.innerHTML += '<div><span class="status-badge info">SSH</span> ' +
+      '当前用户目录未发现私钥</div>';
+  }
 }
 
 function loadDevEnvironment() {
@@ -1346,11 +1487,10 @@ function loadDevEnvironment() {
     if (typeof configured === 'string') configured = [configured];
     devWorkspacePaths = configured.slice();
     renderDevWorkspaces();
-    var dependencies =
-      (settings&&settings.dev_dependency_roots)||[];
-    if (typeof dependencies === 'string') dependencies = [dependencies];
-    devDependencyRoots = dependencies.slice();
-    renderDevDependencies();
+    var mappings = (settings&&settings.dev_mappings)||[];
+    if (!Array.isArray(mappings)) mappings = [];
+    devMappings = mappings.slice();
+    renderDevMappings();
   });
   api.validate_dev_paths().then(function(result){
     renderDevValidation(result);
@@ -1367,6 +1507,20 @@ function loadDevEnvironment() {
 function showDevOperation(result) {
   var box = document.getElementById('devOperationStatus');
   if (!box) return;
+  if (result && result.status === 'blocked') {
+    var blocks = (result.blocking||[]);
+    if (!blocks.length && result.link_result) {
+      blocks = result.link_result.blocking || [];
+    }
+    var detail = blocks.map(function(item){
+      return esc(item.name||'未知进程') + '  PID ' + item.pid +
+        (item.path ? '\n' + item.path : '');
+    }).join('\n');
+    box.innerHTML = '<span class="status-badge error">目录被占用</span> ' +
+      esc(result.error||result.message||'无法释放目录') +
+      (detail ? '<pre class="dev-blocking-detail">'+esc(detail)+'</pre>' : '');
+    return;
+  }
   if (result && result.status === 'path_required') {
     var missing = (result.path_required||[])[0] || {};
     box.innerHTML = '<span class="status-badge error">路径无效</span> '+
@@ -1579,15 +1733,30 @@ document.getElementById('btnAddDevWorkspaceFolder').addEventListener(
   'click',
   function(){ addDevWorkspaces('folder'); }
 );
-document.getElementById('btnAddDevDependency').addEventListener(
-  'click',
-  addDevDependency
+document.getElementById('btnAddDevMapping').addEventListener(
+  'click', function(){ openDevMappingEditor(null); }
 );
 document.getElementById('btnDevValidate').addEventListener('click',validateDevEnvironment);
 document.getElementById('btnDevStart').addEventListener('click',startDevEnvironment);
 document.getElementById('btnDevStop').addEventListener('click',stopDevEnvironment);
-document.getElementById('btnDevMigrate').addEventListener('click',initializeDevEnvironment);
-document.getElementById('btnDevRepair').addEventListener('click',repairDevLinks);
+document.getElementById('btnChooseDevMappingSource').addEventListener(
+  'click', function(){ chooseDevMappingPath('devMappingSource'); }
+);
+document.getElementById('btnChooseDevMappingTarget').addEventListener(
+  'click', function(){ chooseDevMappingPath('devMappingTarget'); }
+);
+document.getElementById('devMappingCancel').addEventListener(
+  'click', closeDevMappingEditor
+);
+document.getElementById('devMappingSave').addEventListener(
+  'click', saveDevMappingEditor
+);
+document.getElementById('devMappingOverlay').addEventListener(
+  'click',
+  function(event){
+    if (event.target === this) closeDevMappingEditor();
+  }
+);
 document.getElementById('appConfirmOk').addEventListener('click',function(){
   closeAppConfirm(true);
 });

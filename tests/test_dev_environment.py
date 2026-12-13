@@ -1,9 +1,11 @@
 import unittest
 import os
+import shutil
 import tempfile
 from pathlib import Path
 from unittest import mock
 
+import dev_environment
 from dev_environment import (
     PathProbe,
     PathState,
@@ -17,6 +19,7 @@ from dev_environment import (
     restore_migrated_path,
     validate_junction,
 )
+import dev_mappings
 
 
 class FakeProbe(PathProbe):
@@ -287,6 +290,135 @@ class DevPathValidationTest(unittest.TestCase):
                 text = handle.read()
             self.assertIn("A211D7F1", text)
             self.assertIn("办公", text)
+
+
+class SwitchMappingTest(unittest.TestCase):
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = self.temp.name
+        self.source = os.path.join(self.root, "data")
+        self.target = os.path.join(self.root, "portable-data")
+        self.baseline = dev_mappings.baseline_path(self.source)
+        os.makedirs(self.source)
+        os.makedirs(self.target)
+        with open(os.path.join(self.source, "old.txt"), "w",
+                  encoding="utf-8") as handle:
+            handle.write("old")
+        with open(os.path.join(self.target, "portable.txt"), "w",
+                  encoding="utf-8") as handle:
+            handle.write("portable")
+        self.mapping = dev_mappings.MappingSpec.from_dict({
+            "id": "data",
+            "name": "Data",
+            "source": self.source,
+            "target": self.target,
+            "strategy": "junction",
+            "mount_mode": "switch",
+            "enabled": True,
+        })
+
+    def test_mount_renames_real_source_to_stable_baseline(self):
+        created = []
+
+        def create_link(link, _destination):
+            created.append((link, _destination))
+            os.makedirs(link)
+
+        result = dev_environment.mount_mapping(
+            self.mapping,
+            create_link=create_link,
+            validate_link=lambda _link, _destination: True,
+        )
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["status"], "mounted")
+        self.assertEqual(created, [(self.source, self.target)])
+        with open(os.path.join(self.baseline, "old.txt"),
+                  encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "old")
+        self.assertTrue(os.path.isdir(self.source))
+
+    def test_mount_copies_source_when_target_is_empty(self):
+        empty_target = os.path.join(self.root, "empty-target")
+        os.makedirs(empty_target)
+        mapping = dev_mappings.MappingSpec.from_dict({
+            "id": "empty",
+            "name": "Empty",
+            "source": self.source,
+            "target": empty_target,
+            "strategy": "junction",
+            "mount_mode": "switch",
+            "enabled": True,
+        })
+
+        result = dev_environment.mount_mapping(
+            mapping,
+            create_link=lambda link, _target: os.makedirs(link),
+            validate_link=lambda _link, _target: True,
+        )
+
+        self.assertTrue(result["ok"])
+        self.assertTrue(os.path.isfile(
+            os.path.join(empty_target, "old.txt")))
+
+    def test_unmount_restores_baseline_without_copying_target(self):
+        dev_environment.mount_mapping(
+            self.mapping,
+            create_link=lambda link, _target: os.makedirs(link),
+            validate_link=lambda _link, _target: True,
+        )
+
+        result = dev_environment.unmount_mapping(
+            self.mapping,
+            is_link=lambda _path: True,
+            link_target=lambda _path: self.target,
+            remove_link=lambda path: os.rmdir(path),
+        )
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["status"], "restored")
+        with open(os.path.join(self.source, "old.txt"),
+                  encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "old")
+        self.assertFalse(os.path.exists(
+            os.path.join(self.source, "portable.txt")))
+
+    def test_no_baseline_link_is_not_removed_on_unmount(self):
+        shutil.rmtree(self.source)
+        os.makedirs(self.source)
+
+        result = dev_environment.unmount_mapping(
+            self.mapping,
+            is_link=lambda _path: True,
+            link_target=lambda _path: self.target,
+            remove_link=mock.Mock(),
+        )
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["status"], "retained_no_baseline")
+        result["remove_link"].assert_not_called()
+
+    def test_blocking_process_prevents_rename(self):
+        result = dev_environment.mount_mapping(
+            self.mapping,
+            release_processes=lambda _path: {
+                "released": False,
+                "blocking": [{
+                    "name": "other.exe",
+                    "pid": 10,
+                    "path": r"C:\Apps\other.exe",
+                }],
+            },
+            create_link=mock.Mock(),
+            validate_link=lambda _link, _target: True,
+        )
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status"], "blocked")
+        self.assertTrue(os.path.isdir(self.source))
+        self.assertFalse(os.path.exists(self.baseline))
 
 
 if __name__ == "__main__":

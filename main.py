@@ -18,6 +18,7 @@ import codex_sync
 import dev_environment
 import dev_git_sync
 import dev_ipc
+import dev_mappings
 import dev_runtime
 import process_control
 import vscode_profiles
@@ -455,8 +456,6 @@ def _expand_path(path):
 
 
 def _dev_path_specs():
-    codex_source = os.environ.get("CODEX_HOME") or os.path.join(
-        os.path.expanduser("~"), ".codex")
     portable_root = _expand_path(
         _settings.get("dev_portable_root") or r"E:\PortableDev")
     common = {
@@ -468,22 +467,71 @@ def _dev_path_specs():
     }
     return [
         dev_environment.PathSpec(
-            field="codex_home",
-            source=codex_source,
-            target=_expand_path(
-                _settings.get("dev_codex_home_target")
-                or os.path.join(portable_root, "CodexHome")),
-            **common,
-        ),
-        dev_environment.PathSpec(
-            field="work",
-            source=r"D:\Work",
-            target=_expand_path(
-                _settings.get("dev_work_target")
-                or os.path.join(portable_root, "Work")),
-            **common,
-        ),
+            field=mapping.id,
+            source=mapping.source,
+            target=mapping.target,
+            portable_root=portable_root,
+            **{
+                "expected_label": common["expected_label"],
+                "expected_serial": common["expected_serial"],
+            },
+        )
+        for mapping in _dev_mapping_specs()
+        if mapping.strategy == dev_mappings.STRATEGY_JUNCTION
     ]
+
+
+def _dev_mapping_specs():
+    raw_items = _settings.get("dev_mappings") or []
+    if not isinstance(raw_items, list):
+        raw_items = []
+    if not raw_items:
+        all_config = _settings.get_all()
+        if not isinstance(all_config, dict):
+            all_config = {}
+        for key in (
+                "dev_portable_root",
+                "dev_codex_home_target",
+                "dev_work_target",
+                "dev_vscode_workspaces",
+                "dev_dependency_roots"):
+            if key not in all_config:
+                all_config[key] = _settings.get(key)
+        raw_items = dev_mappings.migrate_legacy_mappings(all_config)
+    return [
+        dev_mappings.MappingSpec.from_dict(item)
+        for item in raw_items
+    ]
+
+
+def _dev_junction_mappings():
+    return [
+        mapping for mapping in _dev_mapping_specs()
+        if mapping.enabled
+        and mapping.strategy == dev_mappings.STRATEGY_JUNCTION
+    ]
+
+
+def _dev_git_mappings():
+    return [
+        mapping for mapping in _dev_mapping_specs()
+        if mapping.enabled
+        and mapping.strategy == dev_mappings.STRATEGY_GIT_SYNC
+        and mapping.source_mode == dev_mappings.SOURCE_MODE_PATH
+    ]
+
+
+def _known_mapping_processes(path):
+    processes = process_control.list_windows_processes()
+    rules, _mapapp_rule = Bridge()._build_dev_rules()
+    return process_control.select_processes(processes, rules)
+
+
+def _release_mapping_processes(path):
+    return process_control.release_known_path_processes(
+        path,
+        known_processes=_known_mapping_processes(path),
+    )
 
 
 def _usage_runtime_status():
@@ -590,6 +638,20 @@ class Bridge:
         if "balance_path" in data:
             data["balance_path"] = _normalize_path(
                 data["balance_path"], upstream.DEFAULT_BALANCE_PATH)
+        if "dev_mappings" in data:
+            errors = dev_mappings.validate_mappings(
+                data["dev_mappings"])
+            if errors:
+                return {
+                    "success": False,
+                    "error": errors[0].get("message")
+                    or "路径映射配置无效",
+                    "mapping_errors": errors,
+                }
+            data["dev_mappings"] = [
+                dev_mappings.MappingSpec.from_dict(item).as_dict()
+                for item in data["dev_mappings"]
+            ]
         saved = _settings.save_all(data)
         _apply_net_policy()
         # 出口策略可能变化，丢弃缓存的平台客户端并刷新网关状态
@@ -911,15 +973,110 @@ class Bridge:
         return {"shown": shown}
 
     def validate_dev_paths(self):
-        validation = dev_environment.validate_paths(_dev_path_specs())
-        validation["settings"] = {
-            "codex_home_source": _dev_path_specs()[0].source,
-            "codex_home_target": _dev_path_specs()[0].target,
-            "work_source": _dev_path_specs()[1].source,
-            "work_target": _dev_path_specs()[1].target,
-            "portable_root": _dev_path_specs()[0].portable_root,
+        mappings = [
+            mapping for mapping in _dev_mapping_specs()
+            if mapping.enabled
+        ]
+        checks = []
+        actions_required = []
+        path_required = []
+        probe = dev_environment.WindowsPathProbe()
+        portable_root = _expand_path(
+            _settings.get("dev_portable_root") or "")
+        marker = os.path.join(
+            portable_root, ".portable-dev-root")
+        marker_exists = os.path.exists(marker)
+        for mapping in mappings:
+            check = mapping.as_dict()
+            check.update({
+                "source": mapping.source,
+                "target": mapping.target,
+            })
+            if mapping.strategy == dev_mappings.STRATEGY_JUNCTION:
+                state = dev_environment.classify_mapping(mapping, probe)
+                check.update(state.as_dict())
+            else:
+                source_exists = (
+                    mapping.source_mode == dev_mappings.SOURCE_MODE_VSCODE
+                    or os.path.isdir(mapping.source)
+                )
+                access_error = ""
+                if (source_exists
+                        and mapping.source_mode
+                        != dev_mappings.SOURCE_MODE_VSCODE):
+                    try:
+                        dev_git_sync.ensure_repository_access(
+                            mapping.source)
+                    except OSError as exc:
+                        access_error = str(exc)
+                check.update({
+                    "status": (
+                        "configured"
+                        if source_exists and not access_error
+                        else (
+                            "git_permission"
+                            if source_exists else "source_missing")),
+                    "message": (
+                        "Git 同步映射已配置"
+                        if source_exists and not access_error
+                        else (
+                            access_error
+                            if source_exists else "本地目录不存在")),
+                    "source_exists": source_exists,
+                    "source_is_link": False,
+                    "baseline_exists": False,
+                    "target_exists": os.path.isdir(mapping.target),
+                    "actual_link_target": "",
+                })
+            volume = probe.volume_info(mapping.target)
+            expected_label = str(
+                _settings.get("dev_expected_volume_label") or "")
+            expected_serial = str(
+                _settings.get("dev_expected_volume_serial") or "")
+            if volume is None or (
+                    expected_label and volume.label != expected_label) or (
+                    expected_serial and volume.serial.upper()
+                    != expected_serial.upper()):
+                check["status"] = "wrong_volume"
+                check["message"] = "目标卷标识不正确"
+            if not check["target_exists"] and not marker_exists:
+                check["path_required"] = True
+            if check["status"] in (
+                    "wrong_target", "conflict", "wrong_volume",
+                    "source_missing", "git_permission"):
+                actions_required.append(check)
+            if check.get("path_required"):
+                path_required.append(check)
+            checks.append(check)
+        ok = (
+            not path_required
+            and not actions_required
+            and all(
+                check["status"] in (
+                    "mounted",
+                    "mounted_no_baseline",
+                    "unmounted",
+                    "recoverable",
+                    "missing_source",
+                    "configured",
+                )
+                for check in checks
+            )
+        )
+        return {
+            "ok": ok,
+            "checks": checks,
+            "actions_required": actions_required,
+            "path_required": path_required,
+            "settings": {
+                "portable_root": portable_root,
+                "ssh_keys": (
+                    dev_git_sync.ssh_key_status()
+                    if os.name == "nt" else {}),
+                "mappings": [
+                    mapping.as_dict() for mapping in _dev_mapping_specs()],
+            },
         }
-        return validation
 
     def save_dev_path(self, field, path):
         normalized_field = str(field or "").strip()
@@ -944,10 +1101,41 @@ class Bridge:
                 os.path.join(value, "Work"))
             _settings.set("dev_expected_volume_label", volume.label)
             _settings.set("dev_expected_volume_serial", volume.serial)
+            mappings = _dev_mapping_specs()
+            targets = {
+                "codex-home": os.path.join(value, "CodexHome"),
+                "work": os.path.join(value, "Work"),
+                "test-data": os.path.join(value, "data"),
+            }
+            updated = []
+            for mapping in mappings:
+                item = mapping.as_dict()
+                if mapping.id in targets:
+                    item["target"] = targets[mapping.id]
+                updated.append(item)
+            _settings.set_dev_mappings(updated)
         elif normalized_field == "codex_home":
             _settings.set("dev_codex_home_target", value)
+            mappings = _dev_mapping_specs()
+            updated = []
+            for mapping in mappings:
+                item = mapping.as_dict()
+                if mapping.id == "codex-home":
+                    item["target"] = value
+                updated.append(item)
+            if updated:
+                _settings.set_dev_mappings(updated)
         elif normalized_field == "work":
             _settings.set("dev_work_target", value)
+            mappings = _dev_mapping_specs()
+            for index, mapping in enumerate(mappings):
+                if mapping.id == "work":
+                    item = mapping.as_dict()
+                    item["target"] = value
+                    updated = [m.as_dict() for m in mappings]
+                    updated[index] = item
+                    _settings.set_dev_mappings(updated)
+                    break
         else:
             return {"success": False, "error": "unknown path field"}
         return {"success": True, "validation": self.validate_dev_paths()}
@@ -1236,126 +1424,73 @@ class Bridge:
         }
 
     def _prepare_dev_links(self):
-        validation = self.validate_dev_paths()
-        if validation["path_required"]:
-            return {
-                "success": False,
-                "status": "path_required",
-                "path_required": validation["path_required"],
-                "validation": validation,
-            }
-        actions = validation["actions_required"]
-        if not actions:
-            return {
-                "success": True,
-                "repaired": [],
-                "validation": validation,
-            }
-        missing = [
-            action for action in actions
-            if action.get("status") == "source_is_real_dir"
-        ]
-        if missing:
-            return {
-                "success": False,
-                "status": "setup_required",
-                "actions_required": missing,
-                "validation": validation,
-            }
-        specs = {spec.field: spec for spec in _dev_path_specs()}
-        repaired = []
-        for action in actions:
-            field = str(action.get("field") or "")
-            spec = specs.get(field)
-            status = action.get("status")
-            if spec is None:
+        mounted = []
+        for mapping in _dev_junction_mappings():
+            result = dev_environment.mount_mapping(
+                mapping,
+                release_processes=_release_mapping_processes,
+            )
+            item = mapping.as_dict()
+            item.update(result)
+            mounted.append(item)
+            if not result.get("ok"):
                 return {
                     "success": False,
-                    "status": "failed",
-                    "error": "链接配置缺少字段：{}".format(field),
-                    "validation": validation,
+                    "status": result.get("status") or "failed",
+                    "field": mapping.id,
+                    "error": result.get("error") or "路径映射失败",
+                    "blocking": result.get("blocking") or [],
+                    "mappings": mounted,
                 }
-            try:
-                if status == "link_wrong_target":
-                    if not os.path.islink(spec.source):
-                        raise OSError("原路径不是目录联接")
-                    os.rmdir(spec.source)
-                elif status != "link_missing":
-                    return {
-                        "success": False,
-                        "status": "setup_required",
-                        "actions_required": [action],
-                        "validation": validation,
-                    }
-                dev_environment.create_junction(spec.source, spec.target)
-                if not dev_environment.validate_junction(
-                        spec.source, spec.target):
-                    raise OSError("目录联接验证失败")
-            except OSError as exc:
-                return {
-                    "success": False,
-                    "status": "failed",
-                    "field": field,
-                    "error": "修复 {} 链接失败：{}".format(field, exc),
-                    "validation": validation,
-                }
-            repaired.append(field)
-        final_validation = self.validate_dev_paths()
-        if not final_validation["ok"]:
-            return {
-                "success": False,
-                "status": "failed",
-                "error": "链接修复后仍存在无效路径",
-                "validation": final_validation,
-            }
         return {
             "success": True,
-            "repaired": repaired,
-            "validation": final_validation,
+            "repaired": [],
+            "mounted": mounted,
+            "validation": self.validate_dev_paths(),
         }
 
     def repair_dev_links(self):
-        repaired = []
-        states = [
-            (spec, dev_environment.classify_path(spec))
-            for spec in _dev_path_specs()
+        validation = self.validate_dev_paths()
+        conflicts = [
+            item for item in validation["actions_required"]
+            if item.get("status") in ("wrong_target", "conflict")
         ]
-        if all(
-                state.status == dev_environment.PathState.LINK_VALID
-                for _spec, state in states):
+        if conflicts:
+            item = conflicts[0]
             return {
-                "success": True,
-                "repaired": [],
-                "message": "链接均有效，无需修复。",
+                "success": False,
+                "status": item.get("status"),
+                "field": item.get("id"),
+                "error": item.get("message") or "映射需要人工确认",
             }
-        for spec, state in states:
-            if state.status == dev_environment.PathState.LINK_VALID:
-                continue
-            if state.status != dev_environment.PathState.LINK_WRONG_TARGET:
-                return {
-                    "success": False,
-                    "error": state.message,
-                    "field": spec.field,
-                    "repaired": repaired,
-                }
-            try:
-                os.rmdir(spec.source)
-                dev_environment.create_junction(spec.source, spec.target)
-                if not dev_environment.validate_junction(
-                        spec.source, spec.target):
-                    raise OSError("junction verification failed")
-            except OSError as exc:
-                return {
-                    "success": False,
-                    "error": str(exc),
-                    "field": spec.field,
-                    "repaired": repaired,
-                }
-            repaired.append(spec.field)
         return {
             "success": True,
-            "repaired": repaired,
-            "message": "链接修复完成。",
+            "repaired": [],
+            "message": "映射状态无需自动修复。",
+        }
+
+    def _unmount_dev_junction_mappings(self):
+        results = []
+        for mapping in reversed(_dev_junction_mappings()):
+            result = dev_environment.unmount_mapping(
+                mapping,
+                release_processes=_release_mapping_processes,
+            )
+            item = mapping.as_dict()
+            item.update(result)
+            results.append(item)
+            if not result.get("ok"):
+                return {
+                    "success": False,
+                    "status": result.get("status") or "failed",
+                    "field": mapping.id,
+                    "error": result.get("error") or "恢复本地目录失败",
+                    "blocking": result.get("blocking") or [],
+                    "mappings": results,
+                }
+        return {
+            "success": True,
+            "mappings": results,
         }
 
     @staticmethod
@@ -1393,6 +1528,49 @@ class Bridge:
         )
         return profile, missing
 
+    def _sync_dependency_mappings(self, action):
+        results = []
+        errors = []
+        portable_root = _expand_path(
+            _settings.get("dev_portable_root") or "")
+        for mapping in _dev_git_mappings():
+            source = mapping.source
+            repository = dev_git_sync.repository_path(
+                portable_root, "Dependencies", source)
+            try:
+                if os.path.isdir(os.path.join(source, ".git")):
+                    result = dev_git_sync.sync_existing_repository(
+                        source, repository)
+                else:
+                    sync_function = (
+                        dev_git_sync.sync_for_start
+                        if action == "start"
+                        else dev_git_sync.sync_for_stop)
+                    result = sync_function(
+                        [source], portable_root, "Dependencies")
+                    if (result.get("items")
+                            and isinstance(result["items"][0], dict)):
+                        result.update(result["items"][0])
+                result.update(mapping.as_dict())
+                results.append(result)
+                if result.get("success") is False:
+                    errors.append({
+                        "id": mapping.id,
+                        "path": source,
+                        "error": result.get("error") or "依赖同步失败",
+                    })
+            except (OSError, ValueError) as exc:
+                errors.append({
+                    "id": mapping.id,
+                    "path": source,
+                    "error": str(exc),
+                })
+        return {
+            "success": not errors,
+            "items": results,
+            "errors": errors,
+        }
+
     def _prepare_vscode_workspace_configs(self, workspace_paths):
         try:
             config_root = self._vscode_config_root()
@@ -1428,13 +1606,7 @@ class Bridge:
                 raise OSError(
                     "VSCode 配置仓库同步失败：{}".format(
                         workspace_sync.get("errors") or []))
-            dependency_roots = _settings.get(
-                "dev_dependency_roots") or []
-            dependency_sync = dev_git_sync.sync_for_start(
-                dependency_roots,
-                portable_root,
-                "Dependencies",
-            )
+            dependency_sync = self._sync_dependency_mappings("start")
             if not dependency_sync.get("success"):
                 raise OSError(
                     "依赖仓库同步失败：{}".format(
@@ -1576,13 +1748,7 @@ class Bridge:
                 portable_root,
                 "VSCode",
             )
-            dependency_roots = _settings.get(
-                "dev_dependency_roots") or []
-            dependency_sync = dev_git_sync.sync_for_stop(
-                dependency_roots,
-                portable_root,
-                "Dependencies",
-            )
+            dependency_sync = self._sync_dependency_mappings("stop")
         except (OSError, ValueError) as exc:
             return {
                 "ok": False,
@@ -1730,6 +1896,7 @@ class Bridge:
                 status=links.get("status") or "failed",
                 extra={
                     "link_result": links,
+                    "blocking": links.get("blocking") or [],
                     "path_required": links.get("path_required") or [],
                     "actions_required": links.get(
                         "actions_required") or [],
@@ -1898,7 +2065,7 @@ class Bridge:
 
     def stop_dev_environment(self, confirm_dirty=False):
         operation = "stop"
-        total = 8
+        total = 9
         steps = []
 
         def report(index, step, status, label, message):
@@ -2135,21 +2302,49 @@ class Bridge:
         report(6, "checkpoint", "ok", "数据库收尾",
                "SQLite checkpoint 完成")
 
-        report(7, "check_links", "running", "检查链接",
-               "正在检查开发目录联接")
+        report(7, "unmount_links", "running", "恢复本地目录",
+               "正在卸载映射并恢复本地原目录")
+        unmount_result = self._unmount_dev_junction_mappings()
+        if not unmount_result.get("success"):
+            message = (
+                unmount_result.get("error") or "恢复本地目录失败")
+            report(
+                7,
+                "unmount_links",
+                "error",
+                "恢复本地目录",
+                message,
+            )
+            return result(
+                False,
+                unmount_result.get("status") or "failed",
+                message,
+                {
+                    "vscode_close": vscode_close,
+                    "codex_close": codex_close,
+                    "checkpoint": checkpoint,
+                    "unmount_result": unmount_result,
+                    "workspace_configs": workspace_configs,
+                },
+            )
+        report(7, "unmount_links", "ok", "恢复本地目录",
+               "本地原目录已恢复")
+
+        report(8, "check_links", "running", "检查链接",
+               "正在检查开发目录状态")
         validation = self.validate_dev_paths()
         links_ok = (
             validation["ok"]
             and not validation["actions_required"]
         )
         if not links_ok:
-            report(7, "check_links", "error", "检查链接",
+            report(8, "check_links", "error", "检查链接",
                    "开发目录联接无效")
         else:
-            report(7, "check_links", "ok", "检查链接",
+            report(8, "check_links", "ok", "检查链接",
                    "开发目录联接正常")
 
-        report(8, "check_status", "running", "检查运行状态",
+        report(9, "check_status", "running", "检查运行状态",
                "正在确认所有开发进程已退出")
         state = self._dev_runtime_status()
         stopped = (
@@ -2163,7 +2358,7 @@ class Bridge:
             "收工未完全成功：运行状态或开发目录联接仍有异常。"
         )
         report(
-            8,
+            9,
             "check_status",
             "ok" if success else "error",
             "检查运行状态",
@@ -2182,6 +2377,7 @@ class Bridge:
                 "vscode_close": vscode_close,
                 "codex_close": codex_close,
                 "checkpoint": checkpoint,
+                "unmount_result": unmount_result,
                 "e_drive_validation": validation,
             },
         )
