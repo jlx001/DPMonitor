@@ -7,7 +7,7 @@ import os
 import subprocess
 import sys
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 VERSION_FILE = "version_info.txt"
 EXE_NAME = "DeepSeekMonitor-{}".format(APP_VERSION)
 
@@ -93,6 +93,7 @@ def build(output_root=None):
         "--hidden-import", "dev_environment",
         "--hidden-import", "dev_git_sync",
         "--hidden-import", "dev_ipc",
+        "--hidden-import", "dev_mappings",
         "--hidden-import", "process_control",
         "--hidden-import", "vscode_profiles",
         "--hidden-import", "usage_snapshot",
@@ -109,6 +110,23 @@ def build(output_root=None):
         "--hidden-import", "sqlite3",
         os.path.join(base, "main.py"),
     ]
+    script_path = cmd.pop()
+    conda_bin = os.path.join(sys.prefix, "Library", "bin")
+    runtime_dlls = (
+        "libssl-3-x64.dll",
+        "libcrypto-3-x64.dll",
+        "sqlite3.dll",
+        "ffi.dll",
+        "libexpat.dll",
+        "liblzma.dll",
+        "libbz2.dll",
+        "libmpdec-4.dll",
+    )
+    for dll_name in runtime_dlls:
+        dll_path = os.path.join(conda_bin, dll_name)
+        if os.path.isfile(dll_path):
+            cmd.extend(["--add-binary", dll_path + ";."])
+    cmd.append(script_path)
 
     print("Building DeepSeekMonitor.exe ...")
     subprocess.check_call(cmd)
