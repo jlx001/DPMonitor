@@ -1540,7 +1540,10 @@ class Bridge:
             try:
                 if os.path.isdir(os.path.join(source, ".git")):
                     result = dev_git_sync.sync_existing_repository(
-                        source, repository)
+                        source,
+                        repository,
+                        commit_changes=(action == "stop"),
+                    )
                 else:
                     sync_function = (
                         dev_git_sync.sync_for_start

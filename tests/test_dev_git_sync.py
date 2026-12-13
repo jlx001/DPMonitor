@@ -2,6 +2,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import dev_git_sync
 
@@ -86,6 +87,35 @@ class GitWorkspaceSyncTest(unittest.TestCase):
             remote_head = self._git(
                 remote, "show", "main:dep.txt").stdout.strip()
             self.assertEqual(remote_head, "local")
+
+    def test_start_sync_skips_worktree_scan(self):
+        with tempfile.TemporaryDirectory() as root:
+            remote = os.path.join(root, "remote.git")
+            local = os.path.join(root, "local")
+            self._git(root, "init", "--bare", "-b", "main", remote)
+            self._git(root, "clone", remote, local)
+            self._configure(local)
+            with open(os.path.join(local, "dep.txt"), "w",
+                      encoding="utf-8") as handle:
+                handle.write("base")
+            self._git(local, "add", ".")
+            self._git(local, "commit", "-m", "base")
+            self._git(local, "push", "-u", "origin", "main")
+
+            with mock.patch.object(
+                    dev_git_sync,
+                    "_commit_existing_repository",
+                    side_effect=AssertionError(
+                        "start must not scan worktree"),
+                ):
+                result = dev_git_sync.sync_existing_repository(
+                    local,
+                    remote,
+                    commit_changes=False,
+                )
+
+            self.assertTrue(result["success"])
+            self.assertTrue(result["auto_commit"]["skipped"])
 
     def test_repository_paths_are_isolated_by_local_path(self):
         first = dev_git_sync.repository_path(

@@ -247,7 +247,8 @@ def _commit_existing_repository(local_root, git_command):
 
 
 def sync_existing_repository(
-        local_root, repository, git_command=None):
+        local_root, repository, git_command=None,
+        commit_changes=True):
     local_root = normalize_path(local_root)
     repository = normalize_path(repository)
     git_command = git_command or resolve_git_command()
@@ -264,8 +265,15 @@ def sync_existing_repository(
     if not branch or branch == "HEAD":
         raise OSError("Git 仓库处于 detached HEAD，无法自动同步")
 
-    auto_commit = _commit_existing_repository(
-        local_root, git_command)
+    if commit_changes:
+        auto_commit = _commit_existing_repository(
+            local_root, git_command)
+    else:
+        auto_commit = {
+            "committed": False,
+            "ignored_deletions": [],
+            "skipped": True,
+        }
     local_head = _run_local_git(
         local_root,
         git_command,
@@ -329,7 +337,7 @@ def sync_existing_repository(
         _run_local_git(
             local_root,
             git_command,
-            ["reset", "--hard", remote_head],
+            ["merge", "--ff-only", remote_head],
         )
         return {
             "success": True,
